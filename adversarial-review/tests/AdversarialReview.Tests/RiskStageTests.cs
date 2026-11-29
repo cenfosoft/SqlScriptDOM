@@ -91,6 +91,41 @@ public sealed class RiskStageTests
     }
 
     [TestMethod]
+    public async Task SensitivePathsAndRenamesRequireHumanReviewEvenWhenJevReturnsLow()
+    {
+        var (jev, handler) = Jev();
+        foreach (PullRequestFile file in new[]
+        {
+            new PullRequestFile(".github/workflows/test.yml", "modified", 0, 0, null),
+            new PullRequestFile("adversarial-review/config/review.json", "removed", 0, 1, null),
+            new PullRequestFile("Test/SqlDom/test.cs", "modified", 0, 0, null),
+            new PullRequestFile("src/build.targets", "modified", 0, 0, null),
+            new PullRequestFile("docs/moved.md", "renamed", 0, 0, null, "global.json")
+        })
+        {
+            RiskSection risk = await RiskStage.EvaluateAsync(RiskSignalCollectorTests.Review(),
+                [RiskSignalCollectorTests.Code(), file], RiskSignalCollectorTests.Evidence(), Rubric(), jev, CancellationToken.None);
+            Assert.AreEqual("low", risk.Assessment!.Classification);
+            Assert.AreEqual(RiskStage.HumanReviewLabel, risk.Label);
+            Assert.IsFalse(risk.Decision.EligibleForLowRiskLabel, file.Path);
+        }
+        Assert.AreEqual(5, handler.Requests.Count);
+        await Assert.ThrowsExceptionAsync<ContractException>(() => RiskStage.EvaluateAsync(
+            RiskSignalCollectorTests.Review(), [new PullRequestFile("docs/moved.md", "renamed", 0, 0, null)],
+            RiskSignalCollectorTests.Evidence(), Rubric(), jev, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public void ParseFilesPreservesRenameSource()
+    {
+        using JsonDocument json = JsonDocument.Parse("""
+            [{"filename":"docs/moved.md","previous_filename":".github/workflows/old.yml","status":"renamed","additions":0,"deletions":0}]
+            """);
+        PullRequestFile file = RiskSignalCollector.ParseFiles(json.RootElement.EnumerateArray()).Single();
+        Assert.AreEqual(".github/workflows/old.yml", file.PreviousPath);
+    }
+
+    [TestMethod]
     public async Task ContractRejectsForgedEligibilityAndLegacyReportsOmitRisk()
     {
         var (jev, _) = Jev("mid");
@@ -102,6 +137,61 @@ public sealed class RiskStageTests
         Assert.ThrowsException<ContractException>(() => Contracts.Write(review with
         { Status = "incomplete", Risk = low }, "audit-report"));
         Assert.IsFalse(Contracts.Write(review, "audit-report").Contains("\"risk\"", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
+    public async Task PublicationOrdersMutationsAndReportsPartialFailures()
+    {
+        AuditReport review = RiskSignalCollectorTests.Review();
+        RiskSection low = await Evaluate(review, Jev().Item1);
+        RiskSection mid = await Evaluate(review, Jev("mid").Item1);
+        foreach (string scenario in new[] { "low", "label-fails", "merge-fails", "mid", "stale", "publish-fails" })
+        {
+            List<string> calls = [];
+            Task<PublishedComment> Publish(AuditReport _, CancellationToken __)
+            {
+                calls.Add("publish");
+                if (scenario == "publish-fails") throw new HttpRequestException();
+                return Task.FromResult(new PublishedComment(1, true, scenario == "stale"));
+            }
+            Task<string> Label(string _, CancellationToken __)
+            {
+                calls.Add("label");
+                if (scenario == "label-fails") throw new HttpRequestException();
+                return Task.FromResult("applied");
+            }
+            Task<string> Enable(CancellationToken _)
+            {
+                calls.Add("enable");
+                if (scenario == "merge-fails") throw new ContractException("test");
+                return Task.FromResult("enabled");
+            }
+            Task<string> Disable(CancellationToken _)
+            {
+                calls.Add("disable");
+                return Task.FromResult("disabled");
+            }
+            var report = review with { Risk = scenario == "mid" ? mid : low };
+            if (scenario == "publish-fails")
+            {
+                await Assert.ThrowsExceptionAsync<HttpRequestException>(() =>
+                    ReviewPublicationFlow.PublishAsync(report, Publish, Label, Enable, Disable, CancellationToken.None));
+                CollectionAssert.AreEqual(new[] { "publish" }, calls);
+                continue;
+            }
+            AuditReport result = await ReviewPublicationFlow.PublishAsync(report, Publish, Label, Enable, Disable, CancellationToken.None);
+            string[] expected = scenario switch
+            {
+                "stale" => ["publish"],
+                "label-fails" => ["publish", "label", "disable", "publish"],
+                "mid" => ["publish", "label", "disable", "publish"],
+                _ => ["publish", "label", "enable", "publish"]
+            };
+            CollectionAssert.AreEqual(expected, calls, scenario);
+            if (scenario == "label-fails") Assert.AreEqual("failed", result.Risk!.LabelOutcome);
+            if (scenario == "merge-fails") Assert.AreEqual("failed", result.Risk!.AutoMergeOutcome);
+            if (scenario == "stale") Assert.AreEqual("skipped", result.Risk!.AutoMergeOutcome);
+        }
     }
 
     private static string Pr(string sha = FoundationTests.Sha, string state = "open", string autoMerge = "null") =>

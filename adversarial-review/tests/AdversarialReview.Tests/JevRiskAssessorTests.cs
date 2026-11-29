@@ -146,6 +146,7 @@ public sealed class JevRiskAssessorTests
             Answer(probabilities: """{ "low": 0.9, "mid": 0.1 }"""),
             Answer(probabilities: """{ "low": 0.9, "mid": 0.1, "critical": 0.0 }"""),
             Answer().Replace("\"choice\", \"choice\"", "\"score\", \"choice\"", StringComparison.Ordinal),
+            Answer().Replace("jev-1.14.0", "jev-1.15.0", StringComparison.Ordinal),
             Answer().Replace("412", "-1", StringComparison.Ordinal)
         })
         {

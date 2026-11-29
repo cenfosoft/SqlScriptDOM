@@ -23,8 +23,9 @@ The boundaries, the pinned JEV model, and the request timeout are in
 Change the values and the `version` field together so each assessment records
 which rubric produced it.
 
-A PR is **eligible** for the low-risk label only when JEV answers `low` and no
-unresolved high or critical finding exists. A failed build, test, or required
+A PR is **eligible** for the low-risk label only when JEV answers `low`, no
+unresolved high or critical finding exists, and no sensitive path is changed.
+A failed build, test, or required
 static-analysis check blocks before JEV runs. If JEV is unavailable, times out,
 or returns an unexpected answer, the result is recorded as `unavailable` or
 `invalid`, is not retried, and never makes the PR eligible.
@@ -87,6 +88,7 @@ and 40 output tokens. The smoke workflow has not yet run in Actions.
 | `COPILOT_GITHUB_TOKEN` (fine-grained PAT with Copilot Requests) and `JEV_API_KEY` | GitHub settings → Environment secrets |
 | **Allow auto-merge** | GitHub settings → General |
 | Branch protection and required checks for `main` | GitHub settings → Branches |
+| Ledger ruleset: prevent deletion/force-push and restrict writes while allowing the workflow | GitHub settings → Rules |
 | Authorized actor, label, rounds, budgets, billing, model pool | [`config/review.json`](../adversarial-review/config/review.json) |
 | Risk boundaries, JEV model, timeout | [`config/risk-rubric.json`](../adversarial-review/config/risk-rubric.json) |
 | Reviewer prompt | [`.github/prompts/adversarial-review.prompt.md`](../.github/prompts/adversarial-review.prompt.md) |
@@ -96,10 +98,18 @@ Secrets, environments, reviewers, and repository settings are configured on the
 GitHub website. Policy values, prompts, and workflow logic are versioned in the
 repository so every change is reviewed.
 
+Restrict the `adversarial-review` environment's deployment branches to `main`;
+the smoke workflow also rejects non-main refs. Configure at least one additional
+authorized maintainer in `authorizedActors` when an appropriate person is
+approved. Self-review is allowed for the environment in the pilot; this approval
+is separate from the required human PR approval.
+
 The approved budgets are 3 rounds, 60,000 input and 8,000 output tokens, a 120 s
 timeout, 1 retry, USD 1 per authorization, and USD 20 per month. GitHub bills
 Copilot in AI credits at USD 0.01 each and the SDK reports nano-units of a credit,
 so `copilotBilling` uses 1,000,000,000 nano-units per credit; USD 20 is 2,000 credits.
+The ledger budgets Copilot usage only; JEV usage is recorded but JEV cost is
+not included in those limits and must be monitored separately.
 
 ## How it runs
 
@@ -132,12 +142,30 @@ human approval and checks. A later run that is not eligible disables auto-merge.
 Spend is stored in a SQLite ledger committed to the `adversarial-review-ledger`
 branch after every run. Runs are serialized across all PRs. If a runner crashes
 before the push, that run's spend record is lost; this is accepted for the pilot.
+Protect the ledger branch against deletion, force pushes, and unauthorized writes,
+while permitting the workflow to push. Until that is configured, deletion or
+rewriting can bypass the monthly budget. GitHub keeps only one pending run in
+this concurrency group: a newer pending run replaces an older one, and a run
+waiting for environment approval occupies the group. Check Actions and reapply
+the label after checks pass if a run was canceled before it started.
+
+The workflow uses `GITHUB_TOKEN` for auto-merge. Confirm during the pilot whether
+the resulting push triggers the expected `push` workflows; if it does not, use
+an appropriately scoped GitHub App token after separately approving that change.
 
 ## How the signals are collected
 
 Every signal comes from the evaluated head SHA. The trusted workflow never runs PR
 code: values produced by running the code come from `pr-validation` artifacts,
 which are verified against their SHA-bound manifests before use.
+Those manifests establish integrity, not authenticity: PR-controlled validation
+code can fabricate its outputs. Retain the required human review and branch
+protection; these artifacts alone cannot establish that a PR is safe.
+
+Changes to `.github/`, `adversarial-review/`, `Test/`, `tools/`, `scripts/`,
+build project/property/target/solution files, `global.json`, `NuGet.config`,
+`.editorconfig`, and `.semgrep.yml` require human review regardless of the JEV
+classification. Both old and new names of renamed files are checked.
 
 | Signal | Source |
 |---|---|
@@ -157,7 +185,9 @@ JEV is not called and the PR receives the human-review label.
 - Coverage excludes generated parser sources under `obj/`. If the report exceeds
   20 MiB it is dropped and the PR goes to human review.
 - The validation workflow now tests the PR head commit instead of GitHub's merge
-  result, so evidence and line numbers match the audited SHA.
+  result, so evidence and line numbers match the audited SHA. Require branches
+  to be up to date before merging and retain required CI checks; this does not
+  itself test the merge result.
 - Grammar files are large; their review context can exceed the token budget, which
   ends the review as `budget-exceeded` and sends the PR to human review.
 
@@ -173,4 +203,5 @@ deferred and should be revisited with real pilot data.
 ## Open decisions
 
 - Calibration acceptance after pilot runs, and any rubric adjustments.
-- Whether to keep the required human approval for low-risk PRs before auto-merge.
+- Whether a confidence threshold or deterministic high-factor floor improves
+  decisions; the pilot retains the agreed holistic JEV rule without either.

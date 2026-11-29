@@ -4,7 +4,8 @@ using System.Xml;
 
 namespace AdversarialReview;
 
-public sealed record PullRequestFile(string Path, string Status, int Additions, int Deletions, string? Patch);
+public sealed record PullRequestFile(string Path, string Status, int Additions, int Deletions, string? Patch,
+    string? PreviousPath = null);
 
 public sealed record RiskSignalResult(RiskSignals? Signals, string[] Missing);
 
@@ -18,7 +19,8 @@ public static partial class RiskSignalCollector
     public static PullRequestFile[] ParseFiles(IEnumerable<JsonElement> files) => files.Select(file => new PullRequestFile(
         file.GetProperty("filename").GetString()!, file.GetProperty("status").GetString()!,
         file.GetProperty("additions").GetInt32(), file.GetProperty("deletions").GetInt32(),
-        file.TryGetProperty("patch", out JsonElement patch) && patch.ValueKind == JsonValueKind.String ? patch.GetString() : null))
+        file.TryGetProperty("patch", out JsonElement patch) && patch.ValueKind == JsonValueKind.String ? patch.GetString() : null,
+        file.TryGetProperty("previous_filename", out JsonElement previous) && previous.ValueKind == JsonValueKind.String ? previous.GetString() : null))
         .ToArray();
 
     public static RiskSignalResult Collect(
@@ -29,7 +31,8 @@ public static partial class RiskSignalCollector
         ArgumentNullException.ThrowIfNull(evidenceFiles);
         List<string> missing = [];
         if (files.Count == 0) missing.Add("The PR file list is empty.");
-        if (files.Any(f => !Contracts.IsSafeRelativePath(f.Path) || f.Additions < 0 || f.Deletions < 0))
+        if (files.Any(f => !Contracts.IsSafeRelativePath(f.Path) || f.Additions < 0 || f.Deletions < 0
+            || (f.Status == "renamed" && (f.PreviousPath is null || !Contracts.IsSafeRelativePath(f.PreviousPath)))))
             throw new ContractException("PR file metadata is invalid.");
 
         PullRequestFile[] codeFiles = files.Where(IsCodeFile).ToArray();

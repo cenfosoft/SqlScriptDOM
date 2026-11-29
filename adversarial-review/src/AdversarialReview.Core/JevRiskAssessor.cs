@@ -135,6 +135,8 @@ public sealed class JevRiskAssessor
                 || !answers.TryGetProperty(QuestionName, out JsonElement answer) || answer.ValueKind != JsonValueKind.Object
                 || !root.TryGetProperty("usage", out JsonElement usage) || usage.ValueKind != JsonValueKind.Object)
                 return Invalid("JEV response is missing its model, answer, or usage.");
+            if (!string.Equals(model.GetString(), rubric.JevModel, StringComparison.Ordinal))
+                return Invalid("JEV returned a model different from the pinned model.");
             if (!answer.TryGetProperty("type", out JsonElement type) || type.ValueKind != JsonValueKind.String
                 || type.GetString() != "choice"
                 || !answer.TryGetProperty("choice", out JsonElement choice) || choice.ValueKind != JsonValueKind.String
@@ -173,7 +175,7 @@ public sealed class JevRiskAssessor
         }
     }
 
-    // Labeling stays disabled until calibration is approved; this only states eligibility.
+    // The calling stage applies additional audit and sensitive-path restrictions.
     public static RiskDecision Decide(RiskFactors factors, JevRiskAssessment assessment)
     {
         ArgumentNullException.ThrowIfNull(factors);

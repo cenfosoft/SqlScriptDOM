@@ -147,7 +147,7 @@ internal static class ReviewCommand
                     return 0;
                 case ["validate-risk-rubric", string path]:
                     RiskRubric rubric = RiskRubric.Parse(ReadDocument(path));
-                    Console.WriteLine($"Valid risk rubric: {rubric.Version}. JEV execution and merge readiness remain disabled.");
+                    Console.WriteLine($"Valid risk rubric: {rubric.Version}. No assessment or PR action was performed.");
                     return 0;
                 case ["assess-risk", string rubricPath, string signalsPath, string assessmentPath, .. string[] options]
                     when options is [] or ["--dry-run"]:
@@ -269,25 +269,11 @@ internal static class ReviewCommand
 
             // Publish first: the spec requires a published audit trail before any merge-readiness change.
             var publisher = new GitHubAuditPublisher(apiHttp, githubToken);
-            PublishedComment published = await publisher.PublishAsync(report, secrets, token);
-            if (!published.MarkedStale && report.Status != "stale")
-            {
-                string labelOutcome, mergeOutcome = risk.AutoMergeOutcome;
-                try { labelOutcome = await actions.ApplyRiskLabelAsync(snapshot.PullRequest, report.Run.HeadSha, risk.Label!, token); }
-                catch (Exception error) when (error is HttpRequestException or ContractException) { labelOutcome = "failed"; }
-                try
-                {
-                    mergeOutcome = !risk.Decision.EligibleForLowRiskLabel
-                        ? await actions.DisableAutoMergeAsync(snapshot.PullRequest, report.Run.HeadSha, token)
-                        : labelOutcome == "applied"
-                            ? await actions.EnableAutoMergeAsync(snapshot.PullRequest, report.Run.HeadSha, token) : "skipped";
-                }
-                catch (Exception error) when (error is HttpRequestException or ContractException) { mergeOutcome = "failed"; }
-                report = report with { Risk = risk with { LabelOutcome = labelOutcome, AutoMergeOutcome = mergeOutcome } };
-                await publisher.PublishAsync(report, secrets, token);
-            }
-            else
-                report = report with { Risk = risk with { LabelOutcome = "skipped", AutoMergeOutcome = "skipped" } };
+            report = await ReviewPublicationFlow.PublishAsync(report,
+                (audit, ct) => publisher.PublishAsync(audit, secrets, ct),
+                (label, ct) => actions.ApplyRiskLabelAsync(snapshot.PullRequest, report.Run.HeadSha, label, ct),
+                ct => actions.EnableAutoMergeAsync(snapshot.PullRequest, report.Run.HeadSha, ct),
+                ct => actions.DisableAutoMergeAsync(snapshot.PullRequest, report.Run.HeadSha, ct), token);
 
             string json = Contracts.Write(report, "audit-report");
             ReportRenderer.RejectCredentialData(json, secrets);
@@ -328,7 +314,7 @@ internal static class ReviewCommand
         ReportRenderer.RejectCredentialData(json, [apiKey]);
         await WriteNewFileAsync(outputPath, json);
         Console.WriteLine($"JEV assessment: {assessment.Status}; classification: {assessment.Classification ?? "none"}; " +
-            $"eligible for low-risk label: {decision.EligibleForLowRiskLabel}. Labeling and merge remain disabled pending calibration.");
+            $"eligible under the standalone risk rules: {decision.EligibleForLowRiskLabel}. No PR label or merge action was performed.");
         return assessment.Status == "assessed" ? 0 : 3;
     }
 

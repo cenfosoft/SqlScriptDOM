@@ -187,7 +187,7 @@ A cycle can end in one of three states:
 - **Repeat:** Correctable findings remain and the cycle limit has not been reached.
 - **Escalate:** A blocking condition exists, limits are exhausted, output is inconclusive, or policy requires a human decision.
 
-The initial maximum cycle count, aggregate token budget, timeout, and cost budget are configuration decisions. Token and cost ceilings passed to the SDK are best-effort unless provider-side enforcement is verified. Complete reported usage that exceeds a remaining ceiling MUST be retained for reconciliation, marked as a budget-exceeded outcome, excluded from accepted findings, and stop further calls. The full financial reservation MUST remain held; paid execution remains disabled until enforcement and budget policies are approved.
+Token and cost ceilings passed to the SDK are best-effort unless provider-side enforcement is verified. Complete reported usage that exceeds a remaining ceiling MUST be retained for reconciliation, marked as a budget-exceeded outcome, excluded from accepted findings, and stop further calls. The full financial reservation MUST remain held. On November 29, 2026, repository owner allancascante approved a pilot using the SQLite ledger and its conservative reservations as compensating controls, with USD 1 per authorization and USD 20 per month for Copilot. These controls are not verified provider-side hard caps; an in-flight call can exceed its limit and runner failure can lose unpushed ledger data. JEV token usage is reported separately and its cost is not included in the Copilot ledger.
 
 ### 5.5 Conditional Gate
 
@@ -198,6 +198,7 @@ After calibration, a pull request can be marked merge-ready only when:
 - All mandatory deterministic checks pass.
 - No unresolved blocking finding exists.
 - The risk classification is `low` under the initial policy.
+- No sensitive review, validation, test, or build path (including a rename source) is changed.
 - The audit trail is successfully published.
 - The workflow evaluated the current pull request head SHA.
 
@@ -326,7 +327,7 @@ The system MUST record reviewer dispositions so false-positive rates can be meas
 
 The workflow SHOULD minimize model input by selecting relevant files and summarizing deterministic reports. It MUST enforce bounded retries and review cycles. Cost and latency SHOULD be measured per pull request and per cycle.
 
-Review-round, per-authorization cost, aggregate token, and periodic cost limits MUST be represented in repository configuration. Paid review MUST remain disabled until required limit values and enforcement behavior are approved. SDK-requested ceilings are best-effort; once enabled, missing or invalid limits MUST fail before inference, while complete reported overruns MUST be recorded, stop the cycle, and require human review. Verified provider-side enforcement remains a prerequisite for paid activation.
+Review-round, per-authorization cost, aggregate token, and periodic cost limits MUST be represented in repository configuration. Paid review MUST remain disabled until required limit values and enforcement behavior are approved. SDK-requested ceilings are best-effort; missing or invalid limits MUST fail before inference, while complete reported overruns MUST be recorded, stop the cycle, and require human review. For the approved pilot, the compensating controls and their limitations are recorded in section 5.4; provider-side hard enforcement remains unverified and is required before claiming a hard spending cap.
 
 ## 9. Observability and Success Metrics
 

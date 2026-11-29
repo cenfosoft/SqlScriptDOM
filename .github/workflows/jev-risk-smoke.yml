@@ -13,8 +13,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  authorize:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check authorized actor
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          jq -e --arg actor "$ACTOR" \
+            'any(.authorizedActors[]; ascii_downcase == ($actor | ascii_downcase))' \
+            adversarial-review/config/review.json > /dev/null \
+            || { echo "::error::Actor is not authorized to run the smoke test."; exit 1; }
   smoke:
-    if: ${{ github.actor == 'allancascante' }}
+    needs: authorize
     runs-on: ubuntu-latest
     environment: adversarial-review
     timeout-minutes: 10
@@ -71,7 +87,7 @@ jobs:
             "| Answered model | $($result.assessment.answeredModel) |",
             "| Eligible for low-risk label | $($result.decision.eligibleForLowRiskLabel) |",
             "",
-            "Labeling and automatic merge remain disabled pending calibration."
+            "This smoke test does not label or merge a PR."
           ) -join "`n" >> $env:GITHUB_STEP_SUMMARY
       - name: Upload smoke-test evidence
         if: always()

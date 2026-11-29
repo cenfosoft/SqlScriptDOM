@@ -26,6 +26,8 @@ public static class RiskStage
         RiskDecision decision = JevRiskAssessor.Decide(factors, assessment);
         if (review.Status != "complete")
             decision = new(false, [.. decision.Reasons, "The adversarial review audit is incomplete; see blockers."]);
+        if (files.Any(f => IsSensitivePath(f.Path) || (f.PreviousPath is not null && IsSensitivePath(f.PreviousPath))))
+            decision = new(false, [.. decision.Reasons, "Changes to sensitive validation or review paths require human review."]);
         return new(rubric.Version, collected.Signals, factors, assessment, decision, [],
             decision.EligibleForLowRiskLabel ? LowRiskLabel : HumanReviewLabel, "pending",
             decision.EligibleForLowRiskLabel ? "pending" : "not-eligible");
@@ -33,4 +35,14 @@ public static class RiskStage
 
     private static RiskSection Skipped(RiskRubric rubric, string[] reasons) =>
         new(rubric.Version, null, null, null, new(false, reasons), [], HumanReviewLabel, "pending", "not-eligible");
+
+    private static bool IsSensitivePath(string path)
+    {
+        string[] prefixes = [".github/", "adversarial-review/", "Test/", "tools/", "scripts/"];
+        string[] extensions = [".props", ".targets", ".csproj", ".proj", ".sln", ".slnx"];
+        string[] names = ["global.json", "NuGet.config", ".editorconfig", ".semgrep.yml"];
+        return prefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase))
+            || extensions.Any(e => path.EndsWith(e, StringComparison.OrdinalIgnoreCase))
+            || names.Contains(path.Split('/')[^1], StringComparer.OrdinalIgnoreCase);
+    }
 }
