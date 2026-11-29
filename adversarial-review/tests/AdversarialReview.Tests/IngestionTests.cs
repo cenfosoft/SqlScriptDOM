@@ -33,27 +33,6 @@ public sealed class IngestionTests
         return output.ToArray();
     }
 
-    internal static byte[] ZipWith(string check, string platform, Dictionary<string, string>? files)
-    {
-        Dictionary<string, byte[]> contents = new(StringComparer.Ordinal)
-        {
-            ["raw.log"] = Encoding.UTF8.GetBytes("Raw deterministic evidence; never executed.")
-        };
-        foreach ((string path, string text) in files ?? []) contents[path] = Encoding.UTF8.GetBytes(text);
-        var manifest = new EvidenceManifest("1.0", new("owner/repo", 1, FoundationTests.Sha, 70, 2), check, platform, "passed",
-            contents.OrderBy(f => f.Key, StringComparer.Ordinal)
-                .Select(f => new EvidenceFile(f.Key, f.Value.Length, Convert.ToHexString(SHA256.HashData(f.Value)).ToLowerInvariant())).ToArray());
-        using MemoryStream output = new();
-        using (ZipArchive archive = new(output, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            foreach ((string path, byte[] bytes) in contents)
-                using (Stream stream = archive.CreateEntry(path).Open()) stream.Write(bytes);
-            using StreamWriter writer = new(archive.CreateEntry("manifest.json").Open());
-            writer.Write(Contracts.Write(manifest, "evidence-manifest"));
-        }
-        return output.ToArray();
-    }
-
     [TestMethod]
     public void ValidArchiveNormalizesOnlyAfterIdentityAndChecksumsVerify()
     {
@@ -120,41 +99,66 @@ public sealed class IngestionTests
         public Dictionary<long, byte[]> Archives { get; } = [];
         public Uri? Redirect { get; set; }
 
-        public EvidenceHandler(bool complete = true, Dictionary<string, string>? extraFiles = null)
+        public EvidenceHandler(bool complete = true, string? missingAnalyzerArtifact = null)
         {
-            string suffix = GitHubReviewEvidence.ArtifactSuffix(Admission());
-            var sources = new List<(string Key, string Artifact, string Job, string Check, string Platform, string[] Steps)>
-            {
-                ("test-windows", $"ut-scriptdom-{suffix}-windows-latest", "build-and-test (windows-latest)", "test", "windows",
-                    [GitHubReviewEvidence.BuildScriptDomStep, GitHubReviewEvidence.BuildTestsStep, GitHubReviewEvidence.RunTestsStep]),
-                ("test-ubuntu", $"ut-scriptdom-{suffix}-ubuntu-latest", "build-and-test (ubuntu-latest)", "test", "ubuntu",
-                    [GitHubReviewEvidence.BuildScriptDomStep, GitHubReviewEvidence.BuildTestsStep, GitHubReviewEvidence.RunTestsStep]),
-            };
-            if (complete)
-                sources.Add(("static-analysis", $"static-analysis-{suffix}", "static-analysis", "static-analysis", "ubuntu",
-                    [GitHubReviewEvidence.RoslynStep, GitHubReviewEvidence.SemgrepStep]));
             int id = 1;
-            foreach (var source in sources)
+            bool analysisJobAdded = false;
+            foreach ((string check, string platform) in CheckPolicy.Required)
             {
-                Artifacts.Add(new JsonObject
+                string os = platform == "independent" ? platform : platform == "windows" ? "windows-latest" : "ubuntu-latest";
+                string stepName = check == "build" ? "Build" : check == "test"
+                    ? platform == "windows" ? "Run tests Windows" : "Run tests Linux"
+                    : check == "semgrep" ? "Run Semgrep" : "Run Roslyn";
+                if (platform == "independent")
                 {
-                    ["id"] = id, ["name"] = source.Artifact,
-                    ["expired"] = false, ["size_in_bytes"] = 1000,
-                    ["workflow_run"] = new JsonObject
+                    if (!analysisJobAdded)
                     {
-                        ["id"] = 70, ["repository_id"] = 1, ["head_repository_id"] = 2, ["head_sha"] = FoundationTests.Sha
+                        Jobs.Add(new JsonObject
+                        {
+                            ["name"] = "static-analysis",
+                            ["run_id"] = 70, ["status"] = "completed", ["conclusion"] = "success",
+                            ["steps"] = new JsonArray(
+                                new JsonObject
+                                {
+                                    ["name"] = "Run Semgrep", ["status"] = "completed", ["conclusion"] = "success"
+                                },
+                                new JsonObject
+                                {
+                                    ["name"] = "Run Roslyn", ["status"] = "completed", ["conclusion"] = "success"
+                                })
+                        });
+                        analysisJobAdded = true;
                     }
-                });
-                var steps = new JsonArray();
-                foreach (string step in source.Steps)
-                    steps.Add(new JsonObject { ["name"] = step, ["status"] = "completed", ["conclusion"] = "success" });
-                Jobs.Add(new JsonObject
+                }
+                else
                 {
-                    ["name"] = source.Job, ["run_id"] = 70, ["status"] = "completed", ["conclusion"] = "success", ["steps"] = steps
-                });
-                Archives[id++] = ZipWith(source.Check, source.Platform,
-                    extraFiles?.Where(f => f.Key.StartsWith(source.Key + "/", StringComparison.Ordinal))
-                        .ToDictionary(f => f.Key[(source.Key.Length + 1)..], f => f.Value));
+                    Jobs.Add(new JsonObject
+                    {
+                        ["name"] = $"{check} ({os})",
+                        ["run_id"] = 70, ["status"] = "completed", ["conclusion"] = "success",
+                        ["steps"] = new JsonArray(new JsonObject
+                        {
+                            ["name"] = stepName, ["status"] = "completed", ["conclusion"] = "success"
+                        })
+                    });
+                }
+
+                bool omitArtifact = !complete && platform == "independent"
+                    || missingAnalyzerArtifact == check;
+                if (!omitArtifact)
+                {
+                    Artifacts.Add(new JsonObject
+                    {
+                        ["id"] = id, ["name"] = $"{check}-{os}-{FoundationTests.Sha}-2",
+                        ["expired"] = false, ["size_in_bytes"] = 1000,
+                        ["workflow_run"] = new JsonObject
+                        {
+                            ["id"] = 70, ["repository_id"] = 1, ["head_repository_id"] = 2, ["head_sha"] = FoundationTests.Sha
+                        }
+                    });
+                    Archives[id] = Zip(check, platform);
+                }
+                id++;
             }
         }
 
@@ -184,6 +188,30 @@ public sealed class IngestionTests
     }
 
     [TestMethod]
+    public async Task SplitArtifactsExposeOnlyTheirOwnVerifiedRiskFiles()
+    {
+        using var handler = new EvidenceHandler();
+        foreach (var (check, platform) in CheckPolicy.Required)
+        {
+            string prefix = $"{check}-{(platform == "independent" ? platform : platform + "-latest")}-";
+            var artifact = handler.Artifacts.OfType<JsonObject>().Single(a =>
+                a["name"]!.GetValue<string>().StartsWith(prefix, StringComparison.Ordinal));
+            string path = check switch
+            {
+                "test" => "results/coverage.cobertura.xml",
+                "roslyn" => "roslyn.log",
+                _ => "semgrep.sarif"
+            };
+            handler.Archives[artifact["id"]!.GetValue<int>()] = Zip(check, platform, path);
+        }
+        using HttpClient http = new(handler);
+        var result = await new GitHubReviewEvidence(AdmissionTests.Api(http), http)
+            .CollectAsync(Admission(), CancellationToken.None);
+        CollectionAssert.AreEquivalent(new[] { "test-ubuntu/results/coverage.cobertura.xml",
+            "static-analysis/roslyn.log", "static-analysis/semgrep.sarif" }, result.Files.Keys.ToArray());
+    }
+
+    [TestMethod]
     public async Task CompleteAndMissingAnalyzerEvidenceAreDistinguished()
     {
         foreach (bool complete in new[] { true, false })
@@ -193,10 +221,39 @@ public sealed class IngestionTests
             IngestedEvidence result = await new GitHubReviewEvidence(AdmissionTests.Api(http), http)
                 .CollectAsync(Admission(), CancellationToken.None);
             Assert.AreEqual(complete ? 6 : 4, result.Checks.Length);
+            Assert.AreEqual(result.Checks.Length, result.Checks.Select(c => c.Artifact).Distinct().Count());
             Assert.AreEqual(complete, result.Blockers.Length == 0);
             if (!complete) StringAssert.Contains(string.Join(" ", result.Blockers), "semgrep");
-            Assert.AreEqual(complete ? 6 : 4, result.Checks.Select(c => c.Artifact).Distinct().Count());
         }
+    }
+
+    [DataTestMethod]
+    [DataRow("semgrep")]
+    [DataRow("roslyn")]
+    public async Task MissingOneCombinedAnalyzerArtifactRemainsBlocking(string check)
+    {
+        using var handler = new EvidenceHandler(missingAnalyzerArtifact: check);
+        using HttpClient http = new(handler);
+
+        IngestedEvidence result = await new GitHubReviewEvidence(AdmissionTests.Api(http), http)
+            .CollectAsync(Admission(), CancellationToken.None);
+
+        Assert.AreEqual(5, result.Checks.Length);
+        StringAssert.Contains(string.Join(" ", result.Blockers), $"Required {check}/independent evidence");
+    }
+
+    [TestMethod]
+    public async Task CombinedAnalyzerArtifactMustContainItsOwnManifestIdentity()
+    {
+        using var handler = new EvidenceHandler();
+        JsonObject semgrepArtifact = handler.Artifacts.OfType<JsonObject>()
+            .Single(artifact => artifact["name"]!.GetValue<string>().StartsWith("semgrep-independent-", StringComparison.Ordinal));
+        long artifactId = semgrepArtifact["id"]!.GetValue<int>();
+        handler.Archives[artifactId] = Zip("roslyn", "independent");
+        using HttpClient http = new(handler);
+
+        await Assert.ThrowsExceptionAsync<ContractException>(() =>
+            new GitHubReviewEvidence(AdmissionTests.Api(http), http).CollectAsync(Admission(), CancellationToken.None));
     }
 
     [DataTestMethod]
@@ -206,7 +263,10 @@ public sealed class IngestionTests
     [DataRow("repository")]
     [DataRow("job")]
     [DataRow("duplicate")]
+    [DataRow("duplicate-analysis")]
     [DataRow("skipped-step")]
+    [DataRow("skipped-semgrep")]
+    [DataRow("skipped-roslyn")]
     public async Task UntrustedArtifactMetadataFailsClosed(string mutation)
     {
         using var handler = new EvidenceHandler();
@@ -218,7 +278,17 @@ public sealed class IngestionTests
             case "repository": handler.Artifacts[0]!["workflow_run"]!["repository_id"] = 99; break;
             case "job": handler.Jobs[0]!["conclusion"] = "failure"; break;
             case "duplicate": handler.Jobs.Add(handler.Jobs[0]!.DeepClone()); break;
+            case "duplicate-analysis":
+                handler.Jobs.Add(handler.Jobs.OfType<JsonObject>()
+                    .Single(job => job["name"]!.GetValue<string>() == "static-analysis").DeepClone());
+                break;
             case "skipped-step": handler.Jobs[0]!["steps"]![0]!["conclusion"] = "skipped"; break;
+            case "skipped-semgrep":
+            case "skipped-roslyn":
+                JsonObject analysisJob = handler.Jobs.OfType<JsonObject>()
+                    .Single(job => job["name"]!.GetValue<string>() == "static-analysis");
+                analysisJob["steps"]![mutation == "skipped-semgrep" ? 0 : 1]!["conclusion"] = "skipped";
+                break;
         }
         using HttpClient http = new(handler);
         await Assert.ThrowsExceptionAsync<ContractException>(() =>
@@ -240,7 +310,7 @@ public sealed class IngestionTests
     public async Task SignedStorageRedirectNeverReceivesGitHubCredentialAndUnsafeOriginsAreRejected()
     {
         using var handler = new EvidenceHandler();
-        using var storage = new StorageHandler(Zip("test", "windows"));
+        using var storage = new StorageHandler(Zip());
         using HttpClient apiHttp = new(handler);
         using HttpClient storageHttp = new(storage);
         var client = new GitHubReviewEvidence(AdmissionTests.Api(apiHttp), storageHttp);
@@ -252,7 +322,7 @@ public sealed class IngestionTests
         }
         Assert.AreEqual(0, storage.Calls);
         handler.Redirect = new("https://test.blob.core.windows.net/file?signature=test");
-        // First download is valid; the second returns the Windows test archive for the Ubuntu source.
+        // First download is valid; second intentionally returns a build/windows archive for another check.
         await Assert.ThrowsExceptionAsync<ContractException>(() => client.CollectAsync(Admission(), CancellationToken.None));
         Assert.AreEqual(2, storage.Calls);
     }

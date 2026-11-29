@@ -99,22 +99,6 @@ public static class ReviewEvidenceArchive
 
 public sealed class GitHubReviewEvidence(GitHubReviewApi api, HttpClient artifactHttp)
 {
-    // The artifact, job, and step names mirror .github/workflows/pr-validation.yml.
-    internal const string BuildScriptDomStep = "Build ScriptDOM on .NET 8";
-    internal const string BuildTestsStep = "Build the SqlDom test assembly on .NET 8";
-    internal const string RunTestsStep = "Run the complete SqlDom unit-test suite";
-    internal const string RoslynStep = "Run scoped Roslyn NetAnalyzers";
-    internal const string SemgrepStep = "Run Semgrep rules";
-
-    // Raw files retained for risk signals; everything else is only checksum-verified.
-    internal static readonly string[] RetainedFiles = ["coverage.cobertura.xml", "semgrep.sarif", "roslyn.log"];
-
-    private sealed record Source(string Key, string ArtifactName, string ManifestCheck, string ManifestPlatform,
-        string JobName, (string Check, string Platform, string[] Steps, bool UseManifestConclusion)[] Checks);
-
-    internal static string ArtifactSuffix(AdmittedReview admission) =>
-        $"{admission.RepositoryId}-pr{admission.PullRequest}-{admission.HeadSha}-run{admission.ValidationRunId}-attempt{admission.ValidationAttempt}";
-
     public async Task<IngestedEvidence> CollectAsync(AdmittedReview admission, CancellationToken cancellationToken)
     {
         if (artifactHttp.Timeout == Timeout.InfiniteTimeSpan || admission.Repository != api.Repository)
@@ -122,42 +106,39 @@ public sealed class GitHubReviewEvidence(GitHubReviewApi api, HttpClient artifac
         JsonElement[] artifacts = await api.ListAsync($"{api.Route}/actions/runs/{admission.ValidationRunId}/artifacts", "artifacts", cancellationToken);
         JsonElement[] jobs = await api.ListAsync(
             $"{api.Route}/actions/runs/{admission.ValidationRunId}/attempts/{admission.ValidationAttempt}/jobs", "jobs", cancellationToken);
-        string suffix = ArtifactSuffix(admission);
-        Source[] sources =
-        [
-            .. new[] { "windows", "ubuntu" }.Select(platform => new Source(
-                "test-" + platform, $"ut-scriptdom-{suffix}-{platform}-latest", "test", platform, $"build-and-test ({platform}-latest)",
-                [("build", platform, [BuildScriptDomStep, BuildTestsStep], false), ("test", platform, [RunTestsStep], true)])),
-            new Source("static-analysis", $"static-analysis-{suffix}", "static-analysis", "ubuntu", "static-analysis",
-                [("roslyn", "independent", [RoslynStep], false), ("semgrep", "independent", [SemgrepStep], false)])
-        ];
-        var identity = new EvidenceIdentity(admission.Repository, admission.PullRequest, admission.HeadSha,
-            admission.ValidationRunId, admission.ValidationAttempt);
         List<CheckResult> checks = [];
         List<string> blockers = [];
         Dictionary<string, byte[]> files = new(StringComparer.Ordinal);
-        foreach (Source source in sources)
+        foreach ((string check, string platform) in CheckPolicy.Required)
         {
-            JsonElement[] candidates = artifacts.Where(a => a.GetProperty("name").GetString() == source.ArtifactName).ToArray();
+            string os = platform == "independent" ? platform : platform == "windows" ? "windows-latest" : "ubuntu-latest";
+            string name = $"{check}-{os}-{admission.HeadSha}-{admission.ValidationAttempt}";
+            JsonElement[] candidates = artifacts.Where(a => a.GetProperty("name").GetString() == name).ToArray();
             if (candidates.Length != 1)
             {
-                blockers.AddRange(source.Checks.Select(c => $"Required {c.Check}/{c.Platform} artifact is missing or duplicated."));
+                blockers.Add($"Required {check}/{platform} artifact is missing or duplicated.");
                 continue;
             }
-            JsonElement[] matchingJobs = jobs.Where(j => j.GetProperty("name").GetString() == source.JobName).ToArray();
+            string jobName = platform == "independent" ? "static-analysis" : $"{check} ({os})";
+            JsonElement[] matchingJobs = jobs.Where(j => j.GetProperty("name").GetString() == jobName).ToArray();
             if (matchingJobs.Length != 1 || matchingJobs[0].GetProperty("status").GetString() != "completed"
                 || matchingJobs[0].GetProperty("conclusion").GetString() != "success"
                 || matchingJobs[0].GetProperty("run_id").GetInt64() != admission.ValidationRunId)
                 throw new ContractException("Evidence does not have one successful authoritative job in the admitted attempt.");
-            JsonElement[] steps = matchingJobs[0].GetProperty("steps").EnumerateArray().ToArray();
-            foreach (var check in source.Checks)
-            foreach (string stepName in check.Steps)
+            string stepName = check switch
             {
-                JsonElement[] matchingSteps = steps.Where(s => s.GetProperty("name").GetString() == stepName).ToArray();
-                if (matchingSteps.Length != 1 || matchingSteps[0].GetProperty("status").GetString() != "completed"
-                    || matchingSteps[0].GetProperty("conclusion").GetString() != "success")
-                    throw new ContractException("Required validation step is missing, skipped, or unsuccessful.");
-            }
+                "build" => "Build",
+                "test" when platform == "windows" => "Run tests Windows",
+                "test" when platform == "ubuntu" => "Run tests Linux",
+                "semgrep" => "Run Semgrep",
+                "roslyn" => "Run Roslyn",
+                _ => throw new ContractException("Evidence check is not supported.")
+            };
+            JsonElement[] steps = matchingJobs[0].GetProperty("steps").EnumerateArray()
+                .Where(s => s.GetProperty("name").GetString() == stepName).ToArray();
+            if (steps.Length != 1 || steps[0].GetProperty("status").GetString() != "completed"
+                || steps[0].GetProperty("conclusion").GetString() != "success")
+                throw new ContractException("Required validation step is missing, skipped, or unsuccessful.");
             JsonElement artifact = candidates[0];
             long id = artifact.GetProperty("id").GetInt64();
             if (id <= 0 || artifact.GetProperty("expired").GetBoolean()
@@ -168,13 +149,20 @@ public sealed class GitHubReviewEvidence(GitHubReviewApi api, HttpClient artifac
                 || artifact.GetProperty("workflow_run").GetProperty("head_sha").GetString() != admission.HeadSha)
                 throw new ContractException("Artifact is expired, oversized, or belongs to a different run/repository/head.");
             byte[] zip = await DownloadAsync(id, cancellationToken);
-            VerifiedArchive verified = ReviewEvidenceArchive.Open(zip, identity, source.ManifestCheck, source.ManifestPlatform,
-                path => RetainedFiles.Contains(path.Split('/')[^1], StringComparer.Ordinal));
-            foreach (var check in source.Checks)
-                checks.Add(new("1.0", admission.HeadSha, check.Check, check.Platform,
-                    check.UseManifestConclusion ? verified.Conclusion : "passed", $"actions-artifact:{id}:{check.Check}-{check.Platform}"));
-            foreach ((string path, byte[] bytes) in verified.Files)
-                files.Add($"{source.Key}/{path}", bytes);
+            var identity = new EvidenceIdentity(admission.Repository, admission.PullRequest, admission.HeadSha,
+                admission.ValidationRunId, admission.ValidationAttempt);
+            string? riskFile = (check, platform) switch
+            {
+                ("test", "ubuntu") => "coverage.cobertura.xml",
+                ("semgrep", "independent") => "semgrep.sarif",
+                ("roslyn", "independent") => "roslyn.log",
+                _ => null
+            };
+            VerifiedArchive verified = ReviewEvidenceArchive.Open(zip, identity, check, platform,
+                path => riskFile is not null && path.Split('/')[^1] == riskFile);
+            checks.Add(new("1.0", admission.HeadSha, check, platform, verified.Conclusion, $"actions-artifact:{id}"));
+            string source = platform == "independent" ? "static-analysis" : $"{check}-{platform}";
+            foreach ((string path, byte[] bytes) in verified.Files) files.Add($"{source}/{path}", bytes);
         }
         blockers.AddRange(CheckPolicy.Blockers(admission.HeadSha, checks));
         return new(checks.ToArray(), blockers.Distinct(StringComparer.Ordinal).ToArray()) { Files = files };
