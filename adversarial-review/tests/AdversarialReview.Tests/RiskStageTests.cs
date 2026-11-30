@@ -98,7 +98,6 @@ public sealed class RiskStageTests
         {
             new PullRequestFile(".github/workflows/test.yml", "modified", 0, 0, null),
             new PullRequestFile("adversarial-review/config/review.json", "removed", 0, 1, null),
-            new PullRequestFile("Test/SqlDom/test.cs", "modified", 0, 0, null),
             new PullRequestFile("src/build.targets", "modified", 0, 0, null),
             new PullRequestFile("docs/moved.md", "renamed", 0, 0, null, "global.json")
         })
@@ -109,10 +108,29 @@ public sealed class RiskStageTests
             Assert.AreEqual(RiskStage.HumanReviewLabel, risk.Label);
             Assert.IsFalse(risk.Decision.EligibleForLowRiskLabel, file.Path);
         }
-        Assert.AreEqual(5, handler.Requests.Count);
+        Assert.AreEqual(4, handler.Requests.Count);
         await Assert.ThrowsExceptionAsync<ContractException>(() => RiskStage.EvaluateAsync(
             RiskSignalCollectorTests.Review(), [new PullRequestFile("docs/moved.md", "renamed", 0, 0, null)],
             RiskSignalCollectorTests.Evidence(), Rubric(), jev, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task ChangesUnderTestAreNotAutomaticallyEscalated()
+    {
+        var (jev, _) = Jev();
+        foreach (PullRequestFile file in new[]
+        {
+            new PullRequestFile("Test/SqlDom/test.cs", "added", 2, 0, "@@ -0,0 +1,2 @@\n+test\n+test"),
+            new PullRequestFile("Test/SqlDom/test.cs", "modified", 1, 1, "@@ -1 +1 @@\n-old\n+new"),
+            new PullRequestFile("Test/SqlDom/test.cs", "removed", 0, 2, null),
+            new PullRequestFile("Test/SqlDom/UTSqlScriptDom.csproj", "modified", 1, 1, "@@ -1 +1 @@\n-old\n+new"),
+            new PullRequestFile("Test/SqlDom/new.cs", "renamed", 0, 0, null, "Test/SqlDom/old.cs")
+        })
+        {
+            RiskSection risk = await RiskStage.EvaluateAsync(RiskSignalCollectorTests.Review(),
+                [RiskSignalCollectorTests.Code(), file], RiskSignalCollectorTests.Evidence(), Rubric(), jev, CancellationToken.None);
+            Assert.AreEqual(RiskStage.LowRiskLabel, risk.Label, file.Path);
+        }
     }
 
     [TestMethod]

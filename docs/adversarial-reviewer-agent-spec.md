@@ -198,7 +198,7 @@ After calibration, a pull request can be marked merge-ready only when:
 - All mandatory deterministic checks pass.
 - No unresolved blocking finding exists.
 - The risk classification is `low` under the initial policy.
-- No sensitive review, validation, test, or build path (including a rename source) is changed.
+- No sensitive review, validation, or build path outside `Test/` (including a rename source) is changed.
 - The audit trail is successfully published.
 - The workflow evaluated the current pull request head SHA.
 
