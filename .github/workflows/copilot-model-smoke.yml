@@ -81,14 +81,14 @@ jobs:
               await using var client = new CopilotClient(CopilotRuntime.CreateClientOptions(state, state, token));
               await client.StartAsync(timeout.Token);
               var models = await client.ListModelsAsync(timeout.Token);
-              var model = models.SingleOrDefault(m => m.Id == "claude-haiku-4.5");
+              var model = models.SingleOrDefault(m => m.Id == "gpt-5.4-mini");
               if (model is null || model.Policy?.State != "enabled")
               {
                   Console.Error.WriteLine("Requested model is absent or not policy-enabled.");
                   return 1;
               }
-              Console.WriteLine("Model discovered and policy enabled: claude-haiku-4.5");
-              var request = new ModelRequest(new("github-copilot", "claude-haiku-4.5", true),
+              Console.WriteLine("Model discovered and policy enabled: gpt-5.4-mini");
+              var request = new ModelRequest(new("github-copilot", "gpt-5.4-mini", true),
                   "", 60000, 8000, "synthetic-smoke", 0.01m);
               var config = CopilotReviewProvider.CreateSessionConfig(request,
                   "You are a helpful assistant. Respond briefly.", new(1000000000m, 0.01m));
@@ -156,7 +156,7 @@ jobs:
           log="$RUNNER_TEMP/copilot-smoke-output.log"
           status=0
           dotnet "$RUNNER_TEMP/copilot-smoke/bin/Debug/net8.0/Probe.dll" > "$log" 2>&1 || status=$?
-          grep -E '^(COPILOT_GITHUB_TOKEN is missing\.|Requested model is absent or not policy-enabled\.|Model discovered and policy enabled: claude-haiku-4\.5|Session error: type=(authentication|authorization|policy|quota|rate_limit|context_limit|query|other); code=(billing_not_configured|model_not_found|model_not_supported|unauthorized|forbidden|rate_limit_exceeded|other_or_absent); HTTP=([1-5][0-9][0-9]|unavailable)\.|Inference failed or returned no final message\.|Synthetic inference returned a nonempty final message\.|Smoke test failed \((RemoteRpcException|IOException|InvalidOperationException|OperationCanceledException|TimeoutException)\); provider details are not logged\.)$' "$log" || true
+          grep -E '^(COPILOT_GITHUB_TOKEN is missing\.|Requested model is absent or not policy-enabled\.|Model discovered and policy enabled: gpt-5\.4-mini|Session error: type=(authentication|authorization|policy|quota|rate_limit|context_limit|query|other); code=(billing_not_configured|model_not_found|model_not_supported|unauthorized|forbidden|rate_limit_exceeded|other_or_absent); HTTP=([1-5][0-9][0-9]|unavailable)\.|Inference failed or returned no final message\.|Synthetic inference returned a nonempty final message\.|Smoke test failed \((RemoteRpcException|IOException|InvalidOperationException|OperationCanceledException|TimeoutException)\); provider details are not logged\.)$' "$log" || true
           rm -f "$log"
           if [ "$status" -ne 0 ]; then
             echo "::error::Copilot smoke test failed; unrecognized provider output is not published."
