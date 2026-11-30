@@ -1,0 +1,164 @@
+name: copilot-model-smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copilot-model-smoke
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check authorized actor
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          jq -e --arg actor "$ACTOR" \
+            'any(.authorizedActors[]; ascii_downcase == ($actor | ascii_downcase))' \
+            adversarial-review/config/review.json > /dev/null \
+            || { echo "::error::Actor is not authorized to run the smoke test."; exit 1; }
+
+  smoke:
+    needs: authorize
+    runs-on: ubuntu-latest
+    environment: adversarial-review
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - name: Build synthetic Copilot probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/copilot-smoke"
+          cat > "$RUNNER_TEMP/copilot-smoke/Probe.csproj" <<EOF
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <OutputType>Exe</OutputType>
+              <TargetFramework>net8.0</TargetFramework>
+              <ImplicitUsings>enable</ImplicitUsings>
+              <Nullable>enable</Nullable>
+            </PropertyGroup>
+            <ItemGroup>
+              <ProjectReference Include="$GITHUB_WORKSPACE/adversarial-review/src/AdversarialReview.Copilot/AdversarialReview.Copilot.csproj" />
+            </ItemGroup>
+          </Project>
+          EOF
+          cat > "$RUNNER_TEMP/copilot-smoke/Program.cs" <<'EOF'
+          using AdversarialReview;
+          using AdversarialReview.Copilot;
+          using GitHub.Copilot;
+          using GitHub.Copilot.Rpc;
+
+          string? token = Environment.GetEnvironmentVariable("COPILOT_GITHUB_TOKEN");
+          if (string.IsNullOrWhiteSpace(token))
+          {
+              Console.Error.WriteLine("COPILOT_GITHUB_TOKEN is missing.");
+              return 1;
+          }
+          string state = Path.Combine(Path.GetTempPath(), $"copilot-smoke-{Guid.NewGuid():N}");
+          Directory.CreateDirectory(state);
+          if (!OperatingSystem.IsWindows())
+              File.SetUnixFileMode(state, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+          try
+          {
+              using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+              await using var client = new CopilotClient(CopilotRuntime.CreateClientOptions(state, state, token));
+              await client.StartAsync(timeout.Token);
+              var models = await client.ListModelsAsync(timeout.Token);
+              var model = models.SingleOrDefault(m => m.Id == "claude-haiku-4.5");
+              if (model is null || model.Policy?.State != "enabled")
+              {
+                  Console.Error.WriteLine("Requested model is absent or not policy-enabled.");
+                  return 1;
+              }
+              Console.WriteLine("Model discovered and policy enabled: claude-haiku-4.5");
+              var request = new ModelRequest(new("github-copilot", "claude-haiku-4.5", true),
+                  "", 60000, 8000, "synthetic-smoke", 0.01m);
+              var config = CopilotReviewProvider.CreateSessionConfig(request,
+                  "You are a helpful assistant. Respond briefly.", new(1000000000m, 0.01m));
+              config.WorkingDirectory = state;
+              await using var session = await client.CreateSessionAsync(config, timeout.Token);
+              int failed = 0;
+              using var errors = session.On<SessionErrorEvent>(evt =>
+              {
+                  Interlocked.Exchange(ref failed, 1);
+                  string type = evt.Data.ErrorType switch
+                  {
+                      "authentication" => "authentication",
+                      "authorization" => "authorization",
+                      "policy" => "policy",
+                      "quota" => "quota",
+                      "rate_limit" => "rate_limit",
+                      "context_limit" => "context_limit",
+                      "query" => "query",
+                      _ => "other"
+                  };
+                  string code = evt.Data.ErrorCode switch
+                  {
+                      "billing_not_configured" => "billing_not_configured",
+                      "model_not_found" => "model_not_found",
+                      "model_not_supported" => "model_not_supported",
+                      "unauthorized" => "unauthorized",
+                      "forbidden" => "forbidden",
+                      "rate_limit_exceeded" => "rate_limit_exceeded",
+                      _ => "other_or_absent"
+                  };
+                  string status = evt.Data.StatusCode is >= 100 and <= 599
+                      ? evt.Data.StatusCode.ToString()! : "unavailable";
+                  Console.Error.WriteLine($"Session error: type={type}; code={code}; HTTP={status}.");
+              });
+              var response = await session.SendAndWaitAsync(
+                  new MessageOptions { Prompt = "Hello world. Reply with a short greeting." },
+                  cancellationToken: timeout.Token);
+              if (Volatile.Read(ref failed) != 0 || response is null || string.IsNullOrWhiteSpace(response.Data.Content))
+              {
+                  Console.Error.WriteLine("Inference failed or returned no final message.");
+                  return 1;
+              }
+              Console.WriteLine("Synthetic inference returned a nonempty final message.");
+              return 0;
+          }
+          catch (Exception error) when (error is RemoteRpcException or IOException or InvalidOperationException
+              or OperationCanceledException or TimeoutException)
+          {
+              Console.Error.WriteLine($"Smoke test failed ({error.GetType().Name}); provider details are not logged.");
+              return 1;
+          }
+          finally
+          {
+              Directory.Delete(state, recursive: true);
+          }
+          EOF
+          dotnet build "$RUNNER_TEMP/copilot-smoke/Probe.csproj" -c Debug
+      - name: Send synthetic greeting to Copilot
+        shell: bash
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "One inference request; configured session limit: 1 AI credit (USD 0.01), best effort. This smoke test is outside the review ledger."
+          log="$RUNNER_TEMP/copilot-smoke-output.log"
+          status=0
+          dotnet "$RUNNER_TEMP/copilot-smoke/bin/Debug/net8.0/Probe.dll" > "$log" 2>&1 || status=$?
+          grep -E '^(COPILOT_GITHUB_TOKEN is missing\.|Requested model is absent or not policy-enabled\.|Model discovered and policy enabled: claude-haiku-4\.5|Session error: type=(authentication|authorization|policy|quota|rate_limit|context_limit|query|other); code=(billing_not_configured|model_not_found|model_not_supported|unauthorized|forbidden|rate_limit_exceeded|other_or_absent); HTTP=([1-5][0-9][0-9]|unavailable)\.|Inference failed or returned no final message\.|Synthetic inference returned a nonempty final message\.|Smoke test failed \((RemoteRpcException|IOException|InvalidOperationException|OperationCanceledException|TimeoutException)\); provider details are not logged\.)$' "$log" || true
+          rm -f "$log"
+          if [ "$status" -ne 0 ]; then
+            echo "::error::Copilot smoke test failed; unrecognized provider output is not published."
+          fi
+          exit "$status"
