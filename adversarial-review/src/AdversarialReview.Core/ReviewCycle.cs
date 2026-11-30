@@ -196,7 +196,7 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                 catch (Exception error) when (error is HttpRequestException or OperationCanceledException or ContractException)
                 {
                     result = new(index + 1, selection.Entry.Provider, selection.Entry.Model, selection.Reason,
-                        "1.0", null, null, 0, null, cancellationToken.IsCancellationRequested ? "cancelled" : "failed");
+                        ReviewerPrompt.Version, null, null, 0, null, cancellationToken.IsCancellationRequested ? "cancelled" : "failed");
                     if (error is ProviderFailureException providerFailure && Enum.IsDefined(providerFailure.Failure))
                     {
                         string status = providerFailure.ProviderStatusCode is int code ? $"; HTTP {code}" : "";
@@ -282,6 +282,6 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
     }
 
     private static ReviewRound Round(int index, ModelSelection selection, ModelResponse response, string outcome) =>
-        new(index + 1, selection.Entry.Provider, selection.Entry.Model, selection.Reason, "1.0",
+        new(index + 1, selection.Entry.Provider, selection.Entry.Model, selection.Reason, ReviewerPrompt.Version,
             response.InputTokens, response.OutputTokens, response.LatencyMilliseconds, response.CostUsd, outcome);
 }

@@ -79,6 +79,8 @@ public static class ReviewerOutput
 
 public static class ReviewerPrompt
 {
+    public const string Version = "1.1";
+
     // Prompt files carry YAML front matter for editors; only the body is sent as the system message.
     public static string Load(string text)
     {

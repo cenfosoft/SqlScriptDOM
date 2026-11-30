@@ -75,6 +75,8 @@ public sealed class ReviewerTests
     public void OutputRejectsMarkdownWrappersAndCredentialLikeText()
     {
         Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse("```json\n[]\n```", Context(), []));
+        Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse("Findings:\n[]", Context(), []));
+        Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse("[]\nReview complete.", Context(), []));
         Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse(Output(
             Fixture() with { Description = "secret-value" }), Context(), ["secret-value"]));
     }
@@ -89,6 +91,8 @@ public sealed class ReviewerTests
             "title", "description", "evidence", "recommendation", "disposition", "kind", "reference", "detail", "startLine", "endLine"];
         foreach (string property in required)
             StringAssert.Contains(prompt, $"`{property}`", property);
+        string noFindingsExample = prompt.Split('\n')[^1];
+        Assert.AreEqual(0, ReviewerOutput.Parse(noFindingsExample, Context(), []).Length);
         Assert.ThrowsException<ContractException>(() => ReviewerPrompt.Load("---\ndescription: x\nbody"));
         Assert.AreEqual("body", ReviewerPrompt.Load("---\r\ndescription: x\r\n---\r\nbody\r\n"));
     }

@@ -101,6 +101,11 @@ ceiling, the adapter returns that usage for accounting; the cycle records a
 retains the financial reservation. Malformed findings retain known usage so the
 engine can record a malformed outcome. Cancellation is forwarded and the runtime
 attempts a bounded abort; reservations must remain held.
+The [reviewer prompt](../.github/prompts/adversarial-review.prompt.md) asks every
+model to emit one raw JSON array per round (`[]` only for no findings). This is
+guidance, not a provider guarantee: the host still rejects Markdown or prose
+around an otherwise valid array. The audit records the prompt version separately
+from the finding schema version.
 Session disposal and deletion are attempted after each call. Cleanup failures are
 explicit errors, not successful reviews; the trusted host must inspect/protect any
 remaining private state and enforce its approved retention policy.
