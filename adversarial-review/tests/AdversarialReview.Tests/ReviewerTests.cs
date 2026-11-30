@@ -72,9 +72,28 @@ public sealed class ReviewerTests
     }
 
     [TestMethod]
-    public void OutputRejectsMarkdownWrappersAndCredentialLikeText()
+    public void OutputAcceptsOneMarkdownFenceAndPreservesValidation()
     {
-        Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse("```json\n[]\n```", Context(), []));
+        string valid = Output(Fixture());
+        foreach (string wrapped in new[] { $"```json\n{valid}\n```", $" \r\n```JSON\r\n{valid}\r\n```\r\n", $"```\n{valid}\n```" })
+            Assert.AreEqual(1, ReviewerOutput.Parse(wrapped, Context(), []).Length);
+        Assert.AreEqual(0, ReviewerOutput.Parse("```json\n[]\n```", Context(), []).Length);
+        Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse($"```json\n{Output(Fixture() with { HeadSha = FoundationTests.OtherSha })}\n```", Context(), []));
+        Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse($"```json\n{Output(Fixture() with { Evidence = [new("file", "invented.cs", "invented", 1, 2)] })}\n```", Context(), []));
+        Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse($"```json\n{Output(Fixture() with { Description = "secret-value" })}\n```", Context(), ["secret-value"]));
+        Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse($"```json\n{new string(' ', Contracts.MaximumDocumentBytes)}[]\n```", Context(), []));
+    }
+
+    [TestMethod]
+    public void OutputRejectsAmbiguousMarkdownAndCredentialLikeText()
+    {
+        foreach (string invalid in new[]
+        {
+            "Findings:\n```json\n[]\n```", "```json\n[]\n```\nDone.",
+            "```json\n[]\n```\n```json\n[]\n```", "```json\n[]",
+            "```sql\n[]\n```", "```json\n{}\n```", "```json\nnot json\n```"
+        })
+            Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse(invalid, Context(), []));
         Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse("Findings:\n[]", Context(), []));
         Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse("[]\nReview complete.", Context(), []));
         Assert.ThrowsException<ContractException>(() => ReviewerOutput.Parse(Output(

@@ -51,6 +51,9 @@ public static class ReviewerOutput
     public static Finding[] Parse(string json, ReviewContext context, IEnumerable<string> knownSecrets)
     {
         ReviewContextBuilder.ValidateContext(context);
+        if (Encoding.UTF8.GetByteCount(json) > Contracts.MaximumDocumentBytes)
+            throw new ContractException("JSON exceeds the document size limit.");
+        json = UnwrapMarkdown(json);
         Finding[] findings = Contracts.Read<Finding[]>(json, "reviewer-output");
         ReportRenderer.RejectCredentialData(json, knownSecrets);
         if (findings.Select(f => f.Id).Distinct(StringComparer.Ordinal).Count() != findings.Length)
@@ -74,6 +77,21 @@ public static class ReviewerOutput
             }
         }
         return findings;
+    }
+
+    private static string UnwrapMarkdown(string output)
+    {
+        string trimmed = output.Trim();
+        int firstNewline = trimmed.IndexOf('\n');
+        int lastNewline = trimmed.LastIndexOf('\n');
+        if (firstNewline < 0 || lastNewline <= firstNewline)
+            return output;
+
+        string opening = trimmed[..firstNewline].TrimEnd('\r', ' ', '\t');
+        string closing = trimmed[(lastNewline + 1)..].TrimEnd('\r', ' ', '\t');
+        if ((opening == "```" || opening.Equals("```json", StringComparison.OrdinalIgnoreCase)) && closing == "```")
+            return trimmed[(firstNewline + 1)..lastNewline];
+        return output;
     }
 }
 

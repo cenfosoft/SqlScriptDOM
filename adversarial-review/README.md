@@ -103,8 +103,10 @@ engine can record a malformed outcome. Cancellation is forwarded and the runtime
 attempts a bounded abort; reservations must remain held.
 The [reviewer prompt](../.github/prompts/adversarial-review.prompt.md) asks every
 model to emit one raw JSON array per round (`[]` only for no findings). This is
-guidance, not a provider guarantee: the host still rejects Markdown or prose
-around an otherwise valid array. The audit records the prompt version separately
+guidance, not a provider guarantee. The host also accepts one complete Markdown
+code fence, optionally labeled `json`, containing the array; extra prose or
+multiple blocks remain invalid. All schema, credential, SHA, and evidence checks
+still apply to the unwrapped JSON. The audit records the prompt version separately
 from the finding schema version.
 Session disposal and deletion are attempted after each call. Cleanup failures are
 explicit errors, not successful reviews; the trusted host must inspect/protect any
@@ -329,7 +331,7 @@ matrices and build/test commands while publishing raw build logs and TRX results
 including failures where output is available. Drafts are skipped; ready-for-review
 events start validation. [Foundation validation](../.github/workflows/adversarial-review-validation.yml)
 runs the offline tool tests on Windows and Ubuntu, without model credentials or PR
-write permission. The unfiltered suite must run at least 240 tests, all passing
+write permission. The unfiltered suite must run at least 241 tests, all passing
 with no skips; maintainers should increase this minimum as the suite grows. The
 count alone does not establish that the intended tests ran. Artifacts currently use the repository's existing
 retention setting; the team must approve a retention policy before live review.
