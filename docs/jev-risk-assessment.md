@@ -207,6 +207,27 @@ JEV is not called and the PR receives the human-review label.
 - Grammar files are large; their review context can exceed the token budget, which
   ends the review as `budget-exceeded` and sends the PR to human review.
 
+### Diagnosing a failed Copilot round
+
+The audit comment, Actions summary, and `report.md` artifact may include a
+`Provider diagnostic` in their limitations. `ModelLimits` means the configured
+request exceeds discovered model limits before inference; `SessionSetup` or
+`Transport` indicates an SDK setup or communication failure; `Timeout` indicates
+the request timed out. `SessionAuthentication`, `SessionAuthorization`,
+`SessionPolicy`, `SessionQuota`, `SessionBillingNotConfigured`,
+`SessionRateLimit`, `SessionContextLimit`, and `SessionQuery` identify an
+allowlisted session error category. A numeric HTTP status is included when
+available. `SessionOther` and `NoFinalMessage` remain inconclusive.
+`MissingUsage` and `Usage*` indicate that usage, billing, model identity, filtering,
+or finish metadata could not be accepted.
+
+The SDK's raw logs remain disabled: provider messages, prompts, responses,
+credentials, request IDs, and arbitrary error strings are not recorded. Older
+runs cannot be diagnosed retroactively with these categories. A failed round
+does not establish whether a provider call was billed; reconcile external billing
+and the retained reservation before authorizing a new run. These diagnostics do
+not enable retries or change the fail-closed review and budget policies.
+
 ### Future investigation: new warnings against the base commit
 
 "New static-analysis warnings" is currently approximated as warnings reported in

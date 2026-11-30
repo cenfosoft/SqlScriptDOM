@@ -324,7 +324,7 @@ matrices and build/test commands while publishing raw build logs and TRX results
 including failures where output is available. Drafts are skipped; ready-for-review
 events start validation. [Foundation validation](../.github/workflows/adversarial-review-validation.yml)
 runs the offline tool tests on Windows and Ubuntu, without model credentials or PR
-write permission. The unfiltered suite must run at least 234 tests, all passing
+write permission. The unfiltered suite must run at least 237 tests, all passing
 with no skips; maintainers should increase this minimum as the suite grows. The
 count alone does not establish that the intended tests ran. Artifacts currently use the repository's existing
 retention setting; the team must approve a retention policy before live review.

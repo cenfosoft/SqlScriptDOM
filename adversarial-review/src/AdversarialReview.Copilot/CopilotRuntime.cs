@@ -60,19 +60,31 @@ public sealed class CopilotRuntime : ICopilotRuntime, IAsyncDisposable
         {
             return await ReviewCoreAsync(config, context, cancellationToken);
         }
-        catch (Exception error) when (error is RemoteRpcException or IOException or InvalidOperationException or TimeoutException)
+        catch (TimeoutException)
         {
-            throw new HttpRequestException("Copilot review transport failed; billing remains unconfirmed. Provider payload is not logged.");
+            throw new ProviderFailureException(ProviderFailure.Timeout);
+        }
+        catch (Exception error) when (error is RemoteRpcException or IOException or InvalidOperationException)
+        {
+            throw new ProviderFailureException(ProviderFailure.Transport);
         }
     }
 
     private async Task<CopilotReply> ReviewCoreAsync(SessionConfig config, string context, CancellationToken cancellationToken)
     {
-        await client.StartAsync(cancellationToken);
-        config.WorkingDirectory = workingDirectory;
-        CopilotSession session = await client.CreateSessionAsync(config, cancellationToken);
+        CopilotSession session;
+        try
+        {
+            await client.StartAsync(cancellationToken);
+            config.WorkingDirectory = workingDirectory;
+            session = await client.CreateSessionAsync(config, cancellationToken);
+        }
+        catch (Exception error) when (error is RemoteRpcException or IOException or InvalidOperationException)
+        {
+            throw new ProviderFailureException(ProviderFailure.SessionSetup);
+        }
         List<AssistantUsageData> usage = [];
-        bool failed = false;
+        ProviderFailureException? sessionFailure = null;
         using IDisposable subscription = session.On<AssistantUsageEvent>(evt =>
         {
             lock (usage)
@@ -80,9 +92,9 @@ public sealed class CopilotRuntime : ICopilotRuntime, IAsyncDisposable
                 usage.Add(evt.Data);
             }
         });
-        using IDisposable errors = session.On<SessionErrorEvent>(_ =>
+        using IDisposable errors = session.On<SessionErrorEvent>(evt =>
         {
-            lock (usage) failed = true;
+            lock (usage) sessionFailure ??= ClassifySessionError(evt.Data);
         });
         Stopwatch elapsed = Stopwatch.StartNew();
         try
@@ -91,8 +103,10 @@ public sealed class CopilotRuntime : ICopilotRuntime, IAsyncDisposable
                 new MessageOptions { Prompt = context }, cancellationToken: cancellationToken);
             lock (usage)
             {
-                if (failed || response is null)
-                    throw new ContractException("Copilot review failed or returned no final message; payload is not logged.");
+                if (sessionFailure is not null)
+                    throw sessionFailure;
+                if (response is null)
+                    throw new ProviderFailureException(ProviderFailure.NoFinalMessage);
                 return new(response.Data.Content, usage.ToArray(), elapsed.ElapsedMilliseconds);
             }
         }
@@ -102,12 +116,39 @@ public sealed class CopilotRuntime : ICopilotRuntime, IAsyncDisposable
             await session.AbortAsync(abort.Token);
             throw;
         }
+        catch (Exception error) when (error is RemoteRpcException or IOException or InvalidOperationException)
+        {
+            lock (usage)
+            {
+                if (sessionFailure is not null)
+                    throw sessionFailure;
+            }
+            throw;
+        }
         finally
         {
             using CancellationTokenSource cleanup = new(TimeSpan.FromSeconds(10));
             await session.DisposeAsync();
             await client.DeleteSessionAsync(session.SessionId, cleanup.Token);
         }
+    }
+
+    internal static ProviderFailureException ClassifySessionError(SessionErrorData error)
+    {
+        ProviderFailure failure = error.ErrorCode == "billing_not_configured"
+            ? ProviderFailure.SessionBillingNotConfigured
+            : error.ErrorType switch
+            {
+                "authentication" => ProviderFailure.SessionAuthentication,
+                "authorization" => ProviderFailure.SessionAuthorization,
+                "policy" => ProviderFailure.SessionPolicy,
+                "quota" => ProviderFailure.SessionQuota,
+                "rate_limit" => ProviderFailure.SessionRateLimit,
+                "context_limit" => ProviderFailure.SessionContextLimit,
+                "query" => ProviderFailure.SessionQuery,
+                _ => ProviderFailure.SessionOther
+            };
+        return new(failure, error.StatusCode);
     }
 
     public async ValueTask DisposeAsync()

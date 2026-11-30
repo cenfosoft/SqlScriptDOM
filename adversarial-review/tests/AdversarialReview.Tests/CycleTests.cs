@@ -145,6 +145,19 @@ public sealed class CycleTests
     }
 
     [TestMethod]
+    public async Task SafeProviderDiagnosticIsReportedWithoutProviderPayload()
+    {
+        var provider = new Provider { Respond = (_, _) =>
+            throw new ProviderFailureException(ProviderFailure.SessionAuthorization, 403) };
+        var ledger = new Ledger();
+        CycleResult result = await Run(provider, ledger);
+        StringAssert.Contains(string.Join(" ", result.Report.Limitations), "SessionAuthorization; HTTP 403");
+        Assert.AreEqual("failed", ledger.Records.Single().Outcome);
+        Assert.IsNull(ledger.Records.Single().EstimatedCostUsd);
+        Assert.AreEqual(1, provider.Requests.Count);
+    }
+
+    [TestMethod]
     public async Task ExhaustedBudgetStopsSubsequentRounds()
     {
         var provider = new Provider { Respond = (_, _) => Task.FromResult(new ModelResponse("[]", 10, 5, 1, 1m)) };
