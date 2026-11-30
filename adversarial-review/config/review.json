@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "1.0",
+  "enabled": true,
+  "authorizationLabel": "adversarial-review:run",
+  "authorizedActors": ["allancascante"],
+  "environment": "adversarial-review",
+  "rounds": 3,
+  "limits": {
+    "maxInputTokens": 60000,
+    "maxOutputTokens": 8000,
+    "timeoutSeconds": 120,
+    "maxRetries": 1,
+    "perAuthorizationUsd": 1,
+    "monthlyUsd": 20
+  },
+  "copilotBilling": {
+    "nanoUnitsPerCredit": 1000000000,
+    "usdPerCredit": 0.01
+  },
+  "models": [
+    { "provider": "github-copilot", "model": "gpt-5.4-mini", "enabled": true },
+    { "provider": "github-copilot", "model": "claude-haiku-4.5", "enabled": true },
+    { "provider": "github-copilot", "model": "mai-code-1.1-flash", "enabled": true }
+  ]
+}
