@@ -2,6 +2,15 @@ name: copilot-model-smoke
 
 on:
   workflow_dispatch:
+    inputs:
+      model:
+        description: Model to test (no automatic fallback)
+        type: choice
+        default: gpt-5.4-mini
+        options:
+          - gpt-5.4-mini
+          - claude-haiku-4.5
+          - mai-code-1.1-flash
 
 permissions:
   contents: read
@@ -65,12 +74,25 @@ jobs:
           using GitHub.Copilot;
           using GitHub.Copilot.Rpc;
 
+          using var summary = File.CreateText(args[0]);
+          summary.AutoFlush = true;
+          var report = TextWriter.Synchronized(summary);
+          string[] candidates = ["gpt-5.4-mini", "claude-haiku-4.5", "mai-code-1.1-flash"];
+          string selected = args[1];
+          if (!candidates.Contains(selected))
+          {
+              report.WriteLine("Unknown smoke-test model; no request sent.");
+              return 1;
+          }
           string? token = Environment.GetEnvironmentVariable("COPILOT_GITHUB_TOKEN");
           if (string.IsNullOrWhiteSpace(token))
           {
-              Console.Error.WriteLine("COPILOT_GITHUB_TOKEN is missing.");
+              report.WriteLine("COPILOT_GITHUB_TOKEN is missing; check the environment secret.");
               return 1;
           }
+          string stage = "start client";
+          void Stage(string name) { stage = name; report.WriteLine($"[{selected}] {stage}"); }
+          void Detail(string text) => Console.Error.WriteLine(text.Replace(token, "[credential removed]", StringComparison.Ordinal));
           string state = Path.Combine(Path.GetTempPath(), $"copilot-smoke-{Guid.NewGuid():N}");
           Directory.CreateDirectory(state);
           if (!OperatingSystem.IsWindows())
@@ -78,21 +100,36 @@ jobs:
           try
           {
               using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+              Stage("start client");
               await using var client = new CopilotClient(CopilotRuntime.CreateClientOptions(state, state, token));
               await client.StartAsync(timeout.Token);
+              Stage("list models");
               var models = await client.ListModelsAsync(timeout.Token);
-              var model = models.SingleOrDefault(m => m.Id == "gpt-5.4-mini");
-              if (model is null || model.Policy?.State != "enabled")
+              foreach (string id in candidates)
               {
-                  Console.Error.WriteLine("Requested model is absent or not policy-enabled.");
+                  var entry = models.SingleOrDefault(m => m.Id == id);
+                  string policy = entry is null ? "absent from catalog" : entry.Policy?.State switch
+                  {
+                      null or "" => "listed; policy not reported",
+                      "enabled" => "listed; policy enabled",
+                      "disabled" => "listed; policy disabled",
+                      _ => "listed; other policy state (see private diagnostic)"
+                  };
+                  report.WriteLine($"{id}: {policy}.");
+                  Detail($"Catalog: id={id}, present={entry is not null}, policy={entry?.Policy?.State ?? "(none)"}");
+              }
+              if (!models.Any(m => m.Id == selected && m.Policy?.State == "enabled"))
+              {
+                  report.WriteLine("Stopped at model selection; no session created or greeting sent.");
                   return 1;
               }
-              Console.WriteLine("Model discovered and policy enabled: gpt-5.4-mini");
-              var request = new ModelRequest(new("github-copilot", "gpt-5.4-mini", true),
+              Stage("configure session");
+              var request = new ModelRequest(new("github-copilot", selected, true),
                   "", 60000, 8000, "synthetic-smoke", 0.01m);
               var config = CopilotReviewProvider.CreateSessionConfig(request,
                   "You are a helpful assistant. Respond briefly.", new(1000000000m, 0.01m));
               config.WorkingDirectory = state;
+              Stage("create session");
               await using var session = await client.CreateSessionAsync(config, timeout.Token);
               int failed = 0;
               using var errors = session.On<SessionErrorEvent>(evt =>
@@ -121,23 +158,31 @@ jobs:
                   };
                   string status = evt.Data.StatusCode is >= 100 and <= 599
                       ? evt.Data.StatusCode.ToString()! : "unavailable";
-                  Console.Error.WriteLine($"Session error: type={type}; code={code}; HTTP={status}.");
+                  report.WriteLine($"Session error: type={type}; code={code}; HTTP={status}.");
+                  Detail($"SessionError: type={evt.Data.ErrorType}; code={evt.Data.ErrorCode}; HTTP={status}; message={evt.Data.Message}");
               });
+              Stage("send greeting and wait for reply");
               var response = await session.SendAndWaitAsync(
                   new MessageOptions { Prompt = "Hello world. Reply with a short greeting." },
                   cancellationToken: timeout.Token);
               if (Volatile.Read(ref failed) != 0 || response is null || string.IsNullOrWhiteSpace(response.Data.Content))
               {
-                  Console.Error.WriteLine("Inference failed or returned no final message.");
+                  report.WriteLine("The greeting produced a session error or no final message.");
                   return 1;
               }
-              Console.WriteLine("Synthetic inference returned a nonempty final message.");
+              report.WriteLine($"Received a final reply ({response.Data.Content.Length} characters).");
+              Detail($"Synthetic reply: {response.Data.Content}");
+              Stage("dispose session and client");
               return 0;
           }
           catch (Exception error) when (error is RemoteRpcException or IOException or InvalidOperationException
               or OperationCanceledException or TimeoutException)
           {
-              Console.Error.WriteLine($"Smoke test failed ({error.GetType().Name}); provider details are not logged.");
+              var root = error.GetBaseException();
+              report.WriteLine($"Last operation: {stage}; exception={error.GetType().Name}; root={root.GetType().Name}; HResult=0x{root.HResult:X8}.");
+              if (root.TargetSite is { } method)
+                  report.WriteLine($"Raised in: {method.DeclaringType?.FullName}.{method.Name}");
+              Detail(error.ToString());
               return 1;
           }
           finally
@@ -147,18 +192,55 @@ jobs:
           EOF
           dotnet build "$RUNNER_TEMP/copilot-smoke/Probe.csproj" -c Debug
       - name: Send synthetic greeting to Copilot
+        id: probe
         shell: bash
         env:
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          SMOKE_MODEL: ${{ inputs.model }}
+          RECIPIENT_CERT: ${{ vars.COPILOT_SMOKE_RECIPIENT_CERT }}
         run: |
           set -euo pipefail
-          echo "One inference request; configured session limit: 1 AI credit (USD 0.01), best effort. This smoke test is outside the review ledger."
-          log="$RUNNER_TEMP/copilot-smoke-output.log"
+          umask 077
+          cd "$RUNNER_TEMP/copilot-smoke"
+          echo "At most one greeting; configured limit: 1 AI credit, best effort and outside the review ledger."
+          probe=(dotnet bin/Debug/net8.0/Probe.dll public.log "$SMOKE_MODEL")
+          touch public.log
           status=0
-          dotnet "$RUNNER_TEMP/copilot-smoke/bin/Debug/net8.0/Probe.dll" > "$log" 2>&1 || status=$?
-          grep -E '^(COPILOT_GITHUB_TOKEN is missing\.|Requested model is absent or not policy-enabled\.|Model discovered and policy enabled: gpt-5\.4-mini|Session error: type=(authentication|authorization|policy|quota|rate_limit|context_limit|query|other); code=(billing_not_configured|model_not_found|model_not_supported|unauthorized|forbidden|rate_limit_exceeded|other_or_absent); HTTP=([1-5][0-9][0-9]|unavailable)\.|Inference failed or returned no final message\.|Synthetic inference returned a nonempty final message\.|Smoke test failed \((RemoteRpcException|IOException|InvalidOperationException|OperationCanceledException|TimeoutException)\); provider details are not logged\.)$' "$log" || true
-          rm -f "$log"
+          if [[ -n "$RECIPIENT_CERT" ]]; then
+            printf '%s\n' "$RECIPIENT_CERT" > recipient.pem
+            encrypt=(openssl cms -encrypt -binary -aes-256-gcm -outform DER)
+            # Validate the recipient before spending; never persist or upload plaintext.
+            "${encrypt[@]}" -in /dev/null -out /dev/null recipient.pem
+            set +e
+            "${probe[@]}" 2>&1 | "${encrypt[@]}" -out diagnostic.cms recipient.pem
+            codes=("${PIPESTATUS[@]}")
+            set -e
+            status=${codes[0]}
+            if [[ ${codes[1]} == 0 ]]; then
+              echo 'encrypted=true' >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Private diagnostic encryption failed."
+              status=1
+            fi
+          else
+            echo "Public diagnostics only. For original errors, configure COPILOT_SMOKE_RECIPIENT_CERT before dispatch."
+            "${probe[@]}" >/dev/null 2>&1 || status=$?
+          fi
+          cat public.log
           if [ "$status" -ne 0 ]; then
-            echo "::error::Copilot smoke test failed; unrecognized provider output is not published."
+            echo "::error::Copilot smoke test exited with status $status; see the catalog and last operation above."
           fi
           exit "$status"
+      # Optional: in a private local directory, create a password-protected key and publish only the certificate:
+      # openssl req -x509 -newkey rsa:3072 -days 7 -subj /CN=copilot-smoke -keyout key.pem -out cert.pem
+      # gh variable set COPILOT_SMOKE_RECIPIENT_CERT --env adversarial-review -R cenfosoft/SqlScriptDOM < cert.pem
+      # Download the artifact within 1 day, extract it, and decrypt locally:
+      # openssl cms -decrypt -inform DER -in diagnostic.cms -recip cert.pem -inkey key.pem
+      - name: Upload encrypted smoke diagnostic
+        if: ${{ !cancelled() && steps.probe.outputs.encrypted == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: copilot-smoke-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/copilot-smoke/diagnostic.cms
+          retention-days: 1
+          if-no-files-found: error
