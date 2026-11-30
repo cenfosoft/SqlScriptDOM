@@ -12,7 +12,7 @@
     "timeoutSeconds": 120,
     "maxRetries": 1,
     "perAuthorizationUsd": 5,
-    "monthlyUsd": 20
+    "monthlyUsd": 40
   },
   "copilotBilling": {
     "nanoUnitsPerCredit": 1000000000,

@@ -106,11 +106,11 @@ is separate from the required human PR approval.
 
 The approved budgets are 3 rounds, 60,000 input and 24,576 output tokens per
 authorization (8,192 output per round), a 120 s timeout, 1 retry, USD 5 shared
-across the rounds, and USD 20 per month. The separate Copilot smoke test allows
+across the rounds, and USD 40 per month. The separate Copilot smoke test allows
 one greeting with 8,192 output tokens and a USD 5 session limit outside that ledger.
 These are ceilings, not expected charges. GitHub bills
 Copilot in AI credits at USD 0.01 each and the SDK reports nano-units of a credit,
-so `copilotBilling` uses 1,000,000,000 nano-units per credit; USD 20 is 2,000 credits.
+so `copilotBilling` uses 1,000,000,000 nano-units per credit; USD 40 is 4,000 credits.
 The ledger budgets Copilot usage only; JEV usage is recorded but JEV cost is
 not included in those limits and must be monitored separately.
 

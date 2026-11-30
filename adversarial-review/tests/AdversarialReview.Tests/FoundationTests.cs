@@ -30,7 +30,7 @@ public sealed class FoundationTests
         var config = ReviewConfiguration.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "config/review.json")));
         Assert.IsTrue(config.Enabled);
         CollectionAssert.AreEqual(Array.Empty<string>(), config.ExecutionBlockers());
-        Assert.AreEqual(20m, config.Limits.MonthlyUsd);
+        Assert.AreEqual(40m, config.Limits.MonthlyUsd);
         Assert.AreEqual(0.01m, config.CopilotBilling!.UsdPerCredit);
         CollectionAssert.Contains(config.AuthorizedActors, "allancascante");
         CollectionAssert.Contains((config with { CopilotBilling = null }).ExecutionBlockers(), "Copilot billing conversion is unset.");

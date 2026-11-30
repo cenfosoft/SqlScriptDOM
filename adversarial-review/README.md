@@ -430,10 +430,10 @@ and how the assessment connects to the review flow.
 - [`config/review.json`](config/review.json) enables paid review with the approved
   limits: 3 rounds, 60,000 input and 24,576 output tokens per authorization
   (at most 8,192 output tokens per round), a 120 s timeout, 1 retry,
-  USD 5 per authorization shared across rounds, and USD 20 per month.
+  USD 5 per authorization shared across rounds, and USD 40 per month.
 - `copilotBilling` converts SDK usage to dollars. GitHub bills Copilot in AI credits
   at USD 0.01 each; the SDK reports nano-units of a credit, so 1,000,000,000 nano-units
-  equal one credit. The monthly budget therefore equals 2,000 credits.
+  equal one credit. The monthly budget therefore equals 4,000 credits.
 - The label `adversarial-review:run`, applied by `allancascante` after CI completes,
   starts the trusted [`adversarial-review`](../.github/workflows/adversarial-review.yml)
   workflow on a non-draft PR that targets the default branch.

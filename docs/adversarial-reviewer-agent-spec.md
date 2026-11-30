@@ -191,6 +191,8 @@ Token and cost ceilings passed to the SDK are best-effort unless provider-side e
 
 On November 30, the pilot limit increased to USD 5 (500 AI credits) per review authorization, not per round. The monthly ledger limit remains USD 20. Each of the three rounds may use up to 8,192 output tokens, within a 24,576-token cycle budget. The synthetic smoke test uses a separate USD 5 session limit outside the ledger.
 
+On November 30, the repository owner approved increasing the configured monthly Copilot limit to USD 40. An existing month's lower ledger limit remains in force; the higher limit applies when the next UTC month starts. Reservations are not released.
+
 ### 5.5 Conditional Gate
 
 The workflow MUST expose a required status check suitable for branch protection. During report-only mode, that check reports completion without granting automatic merge authority.
