@@ -173,6 +173,11 @@ does not establish which head was authorized. It does not consume authorization,
 grant environment approval, or establish artifact-content trust. `GitHubReviewApi`
 requires a finite-timeout client with automatic redirects disabled.
 
+When GitHub returns an empty workflow-run PR association for a fork, admission
+instead requires the live PR's nonempty source branch and head repository to match
+the run, in addition to the exact head SHA and all other run checks. Evidence
+manifests are still checked against the admitted PR number.
+
 `GitHubReviewEvidence` lists the admitted run's artifacts and exact attempt's jobs.
 Required artifacts are named `<check>-<os>-<headSha>-<attempt>`, where OS is
 `windows-latest`, `ubuntu-latest`, or `independent`. Build/test jobs are

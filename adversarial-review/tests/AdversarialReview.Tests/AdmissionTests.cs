@@ -42,7 +42,7 @@ public sealed class AdmissionTests
             """)!,
         ["/repos/owner/repo/pulls/1"] = JsonNode.Parse($$$$"""
             {"number":1,"state":"open","draft":false,"labels":[{"name":"adversarial-review:run"}],
-             "head":{"sha":"{{{{FoundationTests.Sha}}}}","repo":{"id":2}},
+             "head":{"sha":"{{{{FoundationTests.Sha}}}}","ref":"feature","repo":{"id":2}},
              "base":{"sha":"{{{{FoundationTests.OtherSha}}}}","repo":{"id":1,"full_name":"owner/repo"}}}
             """)!,
         ["/repos/owner/repo/issues/1/events?per_page=100&page=1"] = JsonNode.Parse("""
@@ -51,7 +51,7 @@ public sealed class AdmissionTests
             """)!,
         ["/repos/owner/repo/actions/runs/70/attempts/2"] = JsonNode.Parse($$$"""
             {"id":70,"run_attempt":2,"workflow_id":10,"repository":{"id":1},"head_repository":{"id":2},
-             "event":"pull_request","status":"completed","conclusion":"success","head_sha":"{{{FoundationTests.Sha}}}",
+             "event":"pull_request","status":"completed","conclusion":"success","head_sha":"{{{FoundationTests.Sha}}}","head_branch":"feature",
              "pull_requests":[{"number":1,"head":{"sha":"{{{FoundationTests.Sha}}}"}}]}
             """)!
     };
@@ -61,15 +61,20 @@ public sealed class AdmissionTests
     {
         foreach (int headRepository in new[] { 1, 2 })
         {
-            using var handler = new Handler();
-            handler.Responses["/repos/owner/repo/pulls/1"]["head"]!["repo"]!["id"] = headRepository;
-            handler.Responses["/repos/owner/repo/actions/runs/70/attempts/2"]["head_repository"]!["id"] = headRepository;
-            using HttpClient http = new(handler);
-            AdmittedReview result = await new TrustedAdmission(Api(http)).VerifyAsync(FoundationTests.Config(), Request(), CancellationToken.None);
-            Assert.AreEqual(FoundationTests.Sha, result.HeadSha);
-            Assert.AreEqual("github-label-1-50", TrustedAdmission.AuthorizationId(result));
-            Assert.AreEqual(headRepository, result.HeadRepositoryId);
-            Assert.AreEqual(6, handler.Requests.Count);
+            foreach (bool emptyAssociation in headRepository == 2 ? new[] { false, true } : new[] { false })
+            {
+                using var handler = new Handler();
+                handler.Responses["/repos/owner/repo/pulls/1"]["head"]!["repo"]!["id"] = headRepository;
+                JsonNode run = handler.Responses["/repos/owner/repo/actions/runs/70/attempts/2"];
+                run["head_repository"]!["id"] = headRepository;
+                if (emptyAssociation) run["pull_requests"] = new JsonArray();
+                using HttpClient http = new(handler);
+                AdmittedReview result = await new TrustedAdmission(Api(http)).VerifyAsync(FoundationTests.Config(), Request(), CancellationToken.None);
+                Assert.AreEqual(FoundationTests.Sha, result.HeadSha);
+                Assert.AreEqual("github-label-1-50", TrustedAdmission.AuthorizationId(result));
+                Assert.AreEqual(headRepository, result.HeadRepositoryId);
+                Assert.AreEqual(6, handler.Requests.Count);
+            }
         }
     }
 
@@ -114,7 +119,7 @@ public sealed class AdmissionTests
             case "run-sha": run["head_sha"] = FoundationTests.OtherSha; break;
             case "run-repo": run["repository"]!["id"] = 99; break;
             case "run-head-repo": run["head_repository"]!["id"] = 99; break;
-            case "run-pr": run["pull_requests"] = new JsonArray(); break;
+            case "run-pr": run["pull_requests"]![0]!["number"] = 2; break;
             case "workflow-content":
                 handler.Responses[$"/repos/owner/repo/contents/.github/workflows/pr-validation.yml?ref={FoundationTests.Sha}"]["sha"] = FoundationTests.Sha;
                 break;
@@ -122,6 +127,21 @@ public sealed class AdmissionTests
         using HttpClient http = new(handler);
         await Assert.ThrowsExceptionAsync<ContractException>(() =>
             new TrustedAdmission(Api(http)).VerifyAsync(FoundationTests.Config(), Request(), CancellationToken.None));
+
+        if (mutation == "run-pr")
+        {
+            run["pull_requests"] = new JsonArray();
+            foreach (string scenario in new[] { "same-repo", "wrong-branch", "empty-branch", "wrong-head-repo", "wrong-sha" })
+            {
+                pr["head"]!["repo"]!["id"] = scenario == "same-repo" ? 1 : 2;
+                run["head_repository"]!["id"] = scenario == "same-repo" ? 1 : scenario == "wrong-head-repo" ? 3 : 2;
+                pr["head"]!["ref"] = scenario == "empty-branch" ? "" : "feature";
+                run["head_branch"] = scenario == "wrong-branch" ? "other" : scenario == "empty-branch" ? "" : "feature";
+                run["head_sha"] = scenario == "wrong-sha" ? FoundationTests.OtherSha : FoundationTests.Sha;
+                await Assert.ThrowsExceptionAsync<ContractException>(() =>
+                    new TrustedAdmission(Api(http)).VerifyAsync(FoundationTests.Config(), Request(), CancellationToken.None), scenario);
+            }
+        }
     }
 
     [TestMethod]

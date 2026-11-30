@@ -61,6 +61,16 @@ public sealed class TrustedAdmission(GitHubReviewApi api)
         using JsonDocument run = await api.GetAsync(
             $"{api.Route}/actions/runs/{request.ValidationRunId}/attempts/{request.ValidationAttempt}", cancellationToken);
         JsonElement validation = run.RootElement;
+        JsonElement[] runPullRequests = validation.GetProperty("pull_requests").EnumerateArray().ToArray();
+        string? headBranch = root.GetProperty("head").GetProperty("ref").GetString();
+        bool matchesPullRequest = runPullRequests.Any(p =>
+            p.GetProperty("number").GetInt32() == request.PullRequest
+            && p.GetProperty("head").GetProperty("sha").GetString() == request.HeadSha);
+        // GitHub may omit pull request associations for fork-origin workflow runs.
+        if (runPullRequests.Length == 0 && headRepositoryId != repositoryId
+            && !string.IsNullOrWhiteSpace(headBranch)
+            && validation.GetProperty("head_branch").GetString() == headBranch)
+            matchesPullRequest = true;
         if (validation.GetProperty("id").GetInt64() != request.ValidationRunId
             || validation.GetProperty("run_attempt").GetInt32() != request.ValidationAttempt
             || validation.GetProperty("workflow_id").GetInt64() != workflowId
@@ -70,9 +80,7 @@ public sealed class TrustedAdmission(GitHubReviewApi api)
             || validation.GetProperty("status").GetString() != "completed"
             || validation.GetProperty("conclusion").GetString() != "success"
             || validation.GetProperty("head_sha").GetString() != request.HeadSha
-            || !validation.GetProperty("pull_requests").EnumerateArray().Any(p =>
-                p.GetProperty("number").GetInt32() == request.PullRequest
-                && p.GetProperty("head").GetProperty("sha").GetString() == request.HeadSha))
+            || !matchesPullRequest)
             throw new ContractException("Validation run is not successful authoritative evidence for this exact PR head and attempt.");
         string workflowFile = $"{api.Route}/contents/.github/workflows/pr-validation.yml";
         using JsonDocument trustedWorkflow = await api.GetAsync($"{workflowFile}?ref={request.ConfigurationSha}", cancellationToken);
