@@ -17,6 +17,7 @@
       "properties": {
         "maxInputTokens": { "type": ["integer", "null"], "minimum": 1 },
         "maxOutputTokens": { "type": ["integer", "null"], "minimum": 1 },
+        "maxOutputTokensPerRound": { "type": "integer", "minimum": 1 },
         "timeoutSeconds": { "type": ["integer", "null"], "minimum": 1 },
         "maxRetries": { "type": ["integer", "null"], "minimum": 0, "maximum": 10 },
         "perAuthorizationUsd": { "type": ["number", "null"], "exclusiveMinimum": 0 },

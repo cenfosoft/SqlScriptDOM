@@ -7,10 +7,11 @@
   "rounds": 3,
   "limits": {
     "maxInputTokens": 60000,
-    "maxOutputTokens": 8000,
+    "maxOutputTokens": 24576,
+    "maxOutputTokensPerRound": 8192,
     "timeoutSeconds": 120,
     "maxRetries": 1,
-    "perAuthorizationUsd": 1,
+    "perAuthorizationUsd": 5,
     "monthlyUsd": 20
   },
   "copilotBilling": {

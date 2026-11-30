@@ -145,8 +145,10 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                     break;
                 }
                 string requestId = $"{run.AuthorizationId}:{index + 1}";
+                int roundOutputTokens = Math.Min(remainingOutputTokens,
+                    configuration.Limits.MaxOutputTokensPerRound ?? remainingOutputTokens);
                 ModelRequest request = new(selection.Entry, boundedContext, remainingInputTokens,
-                    remainingOutputTokens, requestId, remaining);
+                    roundOutputTokens, requestId, remaining);
                 ReviewRound result;
                 Finding[] accepted = [];
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

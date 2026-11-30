@@ -81,6 +81,17 @@ public sealed class CycleTests
     }
 
     [TestMethod]
+    public async Task ShippedBudgetAllowsThreeFullOutputRoundsWithoutResettingSpend()
+    {
+        var config = ReviewConfiguration.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "config", "review.json")));
+        var provider = new Provider { Respond = (_, _) => Task.FromResult(new ModelResponse("[]", 10, 8192, 1, 1.5m)) };
+        var result = await Run(provider, new Ledger(), config);
+        Assert.AreEqual("complete", result.Report.Status);
+        CollectionAssert.AreEqual(new[] { 8192, 8192, 8192 }, provider.Requests.Select(r => r.MaxOutputTokens).ToArray());
+        CollectionAssert.AreEqual(new[] { 5m, 3.5m, 2m }, provider.Requests.Select(r => r.MaximumCostUsd).ToArray());
+    }
+
+    [TestMethod]
     public async Task DisabledFailedChecksAndDeniedClaimNeverCallProvider()
     {
         foreach (var situation in new[] { "disabled", "checks", "claim" })

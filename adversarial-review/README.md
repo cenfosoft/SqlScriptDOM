@@ -324,7 +324,7 @@ matrices and build/test commands while publishing raw build logs and TRX results
 including failures where output is available. Drafts are skipped; ready-for-review
 events start validation. [Foundation validation](../.github/workflows/adversarial-review-validation.yml)
 runs the offline tool tests on Windows and Ubuntu, without model credentials or PR
-write permission. The unfiltered suite must run at least 237 tests, all passing
+write permission. The unfiltered suite must run at least 238 tests, all passing
 with no skips; maintainers should increase this minimum as the suite grows. The
 count alone does not establish that the intended tests ran. Artifacts currently use the repository's existing
 retention setting; the team must approve a retention policy before live review.
@@ -421,8 +421,9 @@ and how the assessment connects to the review flow.
 ### Current operating mode
 
 - [`config/review.json`](config/review.json) enables paid review with the approved
-  limits: 3 rounds, 60,000 input and 8,000 output tokens per authorization, a 120 s
-  timeout, 1 retry, USD 1 per authorization, and USD 20 per month.
+  limits: 3 rounds, 60,000 input and 24,576 output tokens per authorization
+  (at most 8,192 output tokens per round), a 120 s timeout, 1 retry,
+  USD 5 per authorization shared across rounds, and USD 20 per month.
 - `copilotBilling` converts SDK usage to dollars. GitHub bills Copilot in AI credits
   at USD 0.01 each; the SDK reports nano-units of a credit, so 1,000,000,000 nano-units
   equal one credit. The monthly budget therefore equals 2,000 credits.

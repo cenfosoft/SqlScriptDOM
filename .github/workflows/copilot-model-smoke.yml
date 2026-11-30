@@ -125,7 +125,7 @@ jobs:
               }
               Stage("configure session");
               var request = new ModelRequest(new("github-copilot", selected, true),
-                  "", 60000, 8000, "synthetic-smoke", 0.30m);
+                  "", 60000, 8192, "synthetic-smoke", 5m);
               var config = CopilotReviewProvider.CreateSessionConfig(request,
                   "You are a helpful assistant. Respond briefly.", new(1000000000m, 0.01m));
               config.WorkingDirectory = state;
@@ -202,7 +202,7 @@ jobs:
           set -euo pipefail
           umask 077
           cd "$RUNNER_TEMP/copilot-smoke"
-          echo "At most one greeting; configured limit: 30 AI credits (USD 0.30), best effort and outside the review ledger."
+          echo "At most one greeting; configured limits: 8192 output tokens and 500 AI credits (USD 5), best effort and outside the review ledger."
           probe=(dotnet bin/Debug/net8.0/Probe.dll public.log "$SMOKE_MODEL")
           touch public.log
           status=0
