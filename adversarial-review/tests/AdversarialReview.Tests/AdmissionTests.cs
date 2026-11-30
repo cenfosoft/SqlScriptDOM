@@ -42,7 +42,7 @@ public sealed class AdmissionTests
             """)!,
         ["/repos/owner/repo/pulls/1"] = JsonNode.Parse($$$$"""
             {"number":1,"state":"open","draft":false,"labels":[{"name":"adversarial-review:run"}],
-             "head":{"sha":"{{{{FoundationTests.Sha}}}}","repo":{"id":2}},
+             "head":{"sha":"{{{{FoundationTests.Sha}}}}","ref":"feature","repo":{"id":2}},
              "base":{"sha":"{{{{FoundationTests.OtherSha}}}}","repo":{"id":1,"full_name":"owner/repo"}}}
             """)!,
         ["/repos/owner/repo/issues/1/events?per_page=100&page=1"] = JsonNode.Parse("""
@@ -51,7 +51,7 @@ public sealed class AdmissionTests
             """)!,
         ["/repos/owner/repo/actions/runs/70/attempts/2"] = JsonNode.Parse($$$"""
             {"id":70,"run_attempt":2,"workflow_id":10,"repository":{"id":1},"head_repository":{"id":2},
-             "event":"pull_request","status":"completed","conclusion":"success","head_sha":"{{{FoundationTests.Sha}}}",
+             "event":"pull_request","status":"completed","conclusion":"success","head_sha":"{{{FoundationTests.Sha}}}","head_branch":"feature",
              "pull_requests":[{"number":1,"head":{"sha":"{{{FoundationTests.Sha}}}"}}]}
             """)!
     };
@@ -73,6 +73,17 @@ public sealed class AdmissionTests
         }
     }
 
+    [TestMethod]
+    public async Task EmptyGitHubPullRequestAssociationAllowsMatchingHeadAndBranch()
+    {
+        using var handler = new Handler();
+        handler.Responses["/repos/owner/repo/actions/runs/70/attempts/2"]["pull_requests"] = new JsonArray();
+        using HttpClient http = new(handler);
+        AdmittedReview result = await new TrustedAdmission(Api(http)).VerifyAsync(
+            FoundationTests.Config(), Request(), CancellationToken.None);
+        Assert.AreEqual(FoundationTests.Sha, result.HeadSha);
+    }
+
     [DataTestMethod]
     [DataRow("draft")]
     [DataRow("closed")]
@@ -89,7 +100,9 @@ public sealed class AdmissionTests
     [DataRow("run-sha")]
     [DataRow("run-repo")]
     [DataRow("run-head-repo")]
+    [DataRow("run-branch")]
     [DataRow("run-pr")]
+    [DataRow("run-pr-sha")]
     [DataRow("workflow-content")]
     public async Task UntrustedStaleOrUnsuccessfulMetadataIsRejected(string mutation)
     {
@@ -114,7 +127,9 @@ public sealed class AdmissionTests
             case "run-sha": run["head_sha"] = FoundationTests.OtherSha; break;
             case "run-repo": run["repository"]!["id"] = 99; break;
             case "run-head-repo": run["head_repository"]!["id"] = 99; break;
-            case "run-pr": run["pull_requests"] = new JsonArray(); break;
+            case "run-branch": run["head_branch"] = "other-branch"; break;
+            case "run-pr": run["pull_requests"]![0]!["number"] = 2; break;
+            case "run-pr-sha": run["pull_requests"]![0]!["head"]!["sha"] = FoundationTests.OtherSha; break;
             case "workflow-content":
                 handler.Responses[$"/repos/owner/repo/contents/.github/workflows/pr-validation.yml?ref={FoundationTests.Sha}"]["sha"] = FoundationTests.Sha;
                 break;

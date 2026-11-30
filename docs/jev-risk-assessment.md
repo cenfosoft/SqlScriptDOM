@@ -167,6 +167,13 @@ Those manifests establish integrity, not authenticity: PR-controlled validation
 code can fabricate its outputs. Retain the required human review and branch
 protection; these artifacts alone cannot establish that a PR is safe.
 
+GitHub may return an empty `pull_requests` array for a validation run. In that
+case, admission matches the run's source repository, branch, and SHA to the
+current PR; all required artifact manifests must also name that PR and run before
+inference. A nonempty association must match the PR and SHA. Since the manifests
+can be produced by PR-controlled code, this fallback does not independently
+authenticate which PR triggered the run; human approval remains essential.
+
 Changes to `.github/`, `adversarial-review/`, `tools/`, `scripts/`,
 build project/property/target/solution files, `global.json`, `NuGet.config`,
 `.editorconfig`, and `.semgrep.yml` require human review regardless of the JEV

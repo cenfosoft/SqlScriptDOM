@@ -75,6 +75,7 @@ public sealed class HostTests
     public async Task HostPersistsReportHistoryRotationAndPreventsPaidReplay()
     {
         using var admission = new AdmissionTests.Handler();
+        admission.Responses["/repos/owner/repo/actions/runs/70/attempts/2"]["pull_requests"] = new JsonArray();
         using var evidence = new IngestionTests.EvidenceHandler();
         using HttpClient http = new(new Router(admission, evidence));
         var ledger = new SqliteReviewSpendLedger(Path.Combine(root, "spend.db"));
@@ -120,6 +121,24 @@ public sealed class HostTests
             Assert.IsTrue(report.Blockers.Length > 0);
             Assert.AreEqual(report.Run, (await storage.ReadAsync(report.Run, CancellationToken.None)).Run);
         }
+    }
+
+    [TestMethod]
+    public async Task EmptyRunAssociationStillRequiresEvidenceForTheAuthorizedPullRequest()
+    {
+        using var admission = new AdmissionTests.Handler();
+        admission.Responses["/repos/owner/repo/actions/runs/70/attempts/2"]["pull_requests"] = new JsonArray();
+        using var evidence = new IngestionTests.EvidenceHandler();
+        evidence.Archives[1] = IngestionTests.Zip("build", "windows", pullRequest: 2);
+        using HttpClient http = new(new Router(admission, evidence));
+        var provider = new Provider();
+        var host = new TrustedReviewHost(new(AdmissionTests.Api(http)), new(AdmissionTests.Api(http), http),
+            new(Path.Combine(root, "spend.db")), provider, new(root));
+
+        await Assert.ThrowsExceptionAsync<ContractException>(() => host.RunAsync(FoundationTests.Config(),
+            AdmissionTests.Request(), 100, 1, true, Context,
+            _ => Task.FromResult(new PullRequestState(FoundationTests.Sha, true, false)), [], CancellationToken.None));
+        Assert.AreEqual(0, provider.Models.Count);
     }
 
     [TestMethod]
