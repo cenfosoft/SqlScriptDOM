@@ -494,13 +494,21 @@ public sealed class CycleTests
             {
                 await connection.OpenAsync();
                 using var command = connection.CreateCommand();
-                command.CommandText = "SELECT final_status, head_sha, authorized_actor, authorization_label FROM claims;";
+                command.CommandText = """
+                    SELECT final_status, head_sha, authorized_actor, authorization_label,
+                        released_micro_usd, request_pending,
+                        (SELECT reserved_micro_usd FROM monthly_budgets)
+                    FROM claims;
+                    """;
                 using var reader = await command.ExecuteReaderAsync();
                 Assert.IsTrue(await reader.ReadAsync());
                 Assert.AreEqual("complete", reader.GetString(0));
                 Assert.AreEqual(FoundationTests.Sha, reader.GetString(1));
                 Assert.AreEqual("allancascante", reader.GetString(2));
                 Assert.AreEqual("adversarial-review:run", reader.GetString(3));
+                Assert.AreEqual(700_000L, reader.GetInt64(4));
+                Assert.AreEqual(0L, reader.GetInt64(5));
+                Assert.AreEqual(300_000L, reader.GetInt64(6));
             }
             await Assert.ThrowsExceptionAsync<ContractException>(() => Invoke(new SqliteReviewSpendLedger(path)));
             Assert.AreEqual(3, provider.Requests.Count);

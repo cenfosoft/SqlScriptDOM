@@ -100,7 +100,8 @@ ceiling, the adapter returns that usage for accounting; the cycle records a
 `budget-exceeded` outcome, rejects the response findings, stops further inference, and
 retains the financial reservation. Malformed findings retain known usage so the
 engine can record a malformed outcome. Cancellation is forwarded and the runtime
-attempts a bounded abort; reservations must remain held.
+attempts a bounded abort; reservations remain held while billing is unknown or a
+provider request is pending.
 The [reviewer prompt](../.github/prompts/adversarial-review.prompt.md) asks every
 model to emit one raw JSON array per round (`[]` only for no findings). This is
 guidance, not a provider guarantee. The host also accepts one complete Markdown
@@ -564,7 +565,7 @@ Binary/missing patches, unavailable blobs, invalid UTF-8, and oversized contexts
 rather than silently reviewing a subset. It does not execute or check out PR content.
 The trusted host must select the instruction policy; all API source text is untrusted.
 
-The ledger schema is now version 2 and includes provider/model/prompt-version metadata
+The ledger schema is now version 5 and includes provider/model/prompt-version metadata
 for SHA-bound rotation across authorizations. Arbitrary selection explanations are not
 persisted; recovered history uses a fixed explanation. Version-1 migration preserves all
 claims, usage, and reservations. Legacy rounds lack model metadata, so history reads
@@ -596,9 +597,22 @@ Accounting uses integer microUSD, not floating-point currency. Sub-microUSD valu
 overflow, invalid claims, missing claims, altered claims, out-of-order rounds,
 conflicting duplicate records, and overspending are rejected. Identical settlement
 retries are idempotent. Unknown usage is persisted as unknown and blocks further
-calls. Full reservations are **never automatically released**, even for unused
-rounds or failures; this is intentionally conservative until an explicit reconciliation
-policy is approved.
+calls. For new authorizations, closing the cycle atomically releases the unused
+maximum, retaining the sum of recorded costs in the original UTC month. This also
+applies to malformed findings with known billing and cycles closed before any request.
+The released microUSD amount is retained on the claim for audit and idempotency.
+Closed cycles cannot admit new requests or new rounds, except settlement of an
+already pending request; identical round and final-status retries remain safe.
+
+Before calling a provider, `EnsureActiveAsync` durably marks one request pending;
+recording its outcome clears that marker. Closure while a request is pending,
+unknown costs, and reported budget overruns retain the reservation. A late known
+settlement may release surplus after closure, but never funds a different month.
+Crashes with unrecorded billing therefore cannot make funds available again.
+Schema migration preserves all historical reservations: older claims lack request
+tracking and require explicit reconciliation rather than automatic release. The
+monthly total includes both retained costs and outstanding reservations; it is not
+a provider invoice.
 
 The database stores claim identity, accounting, usage and outcome metadata, not
 prompts or provider response bodies. Storage/corruption/lock errors remain visible

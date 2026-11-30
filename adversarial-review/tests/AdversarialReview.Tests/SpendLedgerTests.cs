@@ -312,12 +312,15 @@ public sealed class SpendLedgerTests
             ) STRICT;
             INSERT INTO rounds SELECT * FROM rounds_v4;
             DROP TABLE rounds_v4;
+            ALTER TABLE claims DROP COLUMN settlement_eligible;
+            ALTER TABLE claims DROP COLUMN request_pending;
+            ALTER TABLE claims DROP COLUMN released_micro_usd;
             PRAGMA user_version = 3;
             """);
 
         ReviewRound[] history = await Ledger.ReadHistoryAsync(
             "owner/repo", 1, FoundationTests.Sha, Token, claim.AuthorizationId);
-        Assert.AreEqual(4L, await ReadAsync("PRAGMA user_version;"));
+        Assert.AreEqual(5L, await ReadAsync("PRAGMA user_version;"));
         Assert.AreEqual(1, history.Length);
         Assert.AreEqual(0.1m, history[0].EstimatedCostUsd);
 
@@ -384,7 +387,7 @@ public sealed class SpendLedgerTests
         Assert.AreEqual("adversarial-review:run", await ReadAsync("SELECT authorization_label FROM claims;"));
         Assert.AreEqual(FoundationTests.Sha, await ReadAsync("SELECT head_sha FROM claims;"));
         Assert.AreEqual("human-review-required", await ReadAsync("SELECT final_status FROM claims;"));
-        Assert.AreEqual(1_000_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+        Assert.AreEqual(100_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
         Assert.AreEqual("completed", await ReadAsync("SELECT outcome FROM rounds;"));
         await Assert.ThrowsExceptionAsync<ContractException>(() =>
             Ledger.RecordFinalStatusAsync(claim, "complete", Token));
@@ -404,6 +407,9 @@ public sealed class SpendLedgerTests
             ALTER TABLE claims DROP COLUMN final_status;
             ALTER TABLE claims DROP COLUMN authorization_label;
             ALTER TABLE claims DROP COLUMN authorized_actor;
+            ALTER TABLE claims DROP COLUMN settlement_eligible;
+            ALTER TABLE claims DROP COLUMN request_pending;
+            ALTER TABLE claims DROP COLUMN released_micro_usd;
             PRAGMA user_version = 1;
             """);
         await Assert.ThrowsExceptionAsync<ContractException>(() =>
@@ -413,6 +419,112 @@ public sealed class SpendLedgerTests
         Assert.AreEqual(1_000_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
         Assert.AreEqual(1L, await ReadAsync("SELECT count(*) FROM rounds;"));
         await Ledger.EnsureActiveAsync(claim, Token);
-        Assert.AreEqual(4L, await ReadAsync("PRAGMA user_version;"));
+        Assert.AreEqual(5L, await ReadAsync("PRAGMA user_version;"));
+    }
+
+    [DataTestMethod]
+    [DataRow("complete", "completed")]
+    [DataRow("human-review-required", "malformed")]
+    [DataRow("incomplete", "failed")]
+    [DataRow("stale", "cancelled")]
+    public async Task ClosureReleasesOnlyUnusedFundsAndPreventsReplay(string status, string outcome)
+    {
+        CycleClaim claim = Claim(monthly: 1);
+        await Ledger.ClaimAsync(claim, Token);
+        await Ledger.EnsureActiveAsync(claim, Token);
+        await Ledger.RecordAsync(claim, Round(cost: 0.159445m, outcome: outcome), Token);
+        Assert.AreEqual(1_000_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+            Ledger.RecordFinalStatusAsync(claim, status, Token))));
+        await Ledger.RecordAsync(claim, Round(cost: 0.159445m, outcome: outcome), Token);
+        Assert.AreEqual(159_445L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+        Assert.AreEqual(840_555L, await ReadAsync("SELECT released_micro_usd FROM claims;"));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Ledger.EnsureActiveAsync(claim, Token));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Ledger.RecordAsync(claim, Round(2), Token));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Ledger.ClaimAsync(claim, Token));
+        await Ledger.ClaimAsync(Claim("next", maximum: 0.840555m, monthly: 1), Token);
+        await Assert.ThrowsExceptionAsync<ContractException>(() =>
+            Ledger.ClaimAsync(Claim("over", maximum: 0.000001m, monthly: 1), Token));
+        Assert.AreEqual(1_000_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+    }
+
+    [TestMethod]
+    public async Task ClosureBeforeAnyRequestReleasesFullReservation()
+    {
+        CycleClaim claim = Claim();
+        await Ledger.ClaimAsync(claim, Token);
+        await Ledger.RecordFinalStatusAsync(claim, "stale", Token);
+        await Ledger.RecordFinalStatusAsync(claim, "stale", Token);
+        Assert.AreEqual(0L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Ledger.RecordAsync(claim, Round(), Token));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Ledger.EnsureActiveAsync(claim, Token));
+    }
+
+    [TestMethod]
+    public async Task PendingRequestRetainsFundsUntilLateKnownSettlementInOriginalMonth()
+    {
+        CycleClaim claim = Claim();
+        await Ledger.ClaimAsync(claim, Token);
+        await Ledger.EnsureActiveAsync(claim, Token);
+        await Ledger.RecordAsync(claim, Round(), Token);
+        await Ledger.EnsureActiveAsync(claim, Token);
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Ledger.EnsureActiveAsync(claim, Token));
+        await Ledger.RecordFinalStatusAsync(claim, "human-review-required", Token);
+        Assert.AreEqual(1_000_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+
+        clock.Now = clock.Now.AddMonths(1);
+        await Ledger.ClaimAsync(Claim("next-month"), Token);
+        await Ledger.RecordAsync(claim, Round(2, 0.2m), Token);
+        await Ledger.RecordAsync(claim, Round(2, 0.2m), Token);
+        await Ledger.RecordFinalStatusAsync(claim, "human-review-required", Token);
+        Assert.AreEqual(300_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets WHERE month = '2026-01';"));
+        Assert.AreEqual(1_000_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets WHERE month = '2026-02';"));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Ledger.RecordAsync(claim, Round(3), Token));
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task ClosureRetainsUnknownBillingAndOverrunEvenAfterRetries(bool overrun)
+    {
+        CycleClaim claim = Claim();
+        ReviewRound round = overrun ? Round(cost: 1.2m, outcome: "budget-exceeded")
+            : Round(cost: null, outcome: "failed");
+        await Ledger.ClaimAsync(claim, Token);
+        await Ledger.EnsureActiveAsync(claim, Token);
+        await Ledger.RecordFinalStatusAsync(claim, "human-review-required", Token);
+        await Ledger.RecordAsync(claim, round, Token);
+        await Ledger.RecordAsync(claim, round, Token);
+        await Ledger.RecordFinalStatusAsync(claim, "human-review-required", Token);
+        Assert.AreEqual(overrun ? 1_200_000L : 1_000_000L,
+            await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+        Assert.AreEqual(0L, await ReadAsync("SELECT released_micro_usd FROM claims;"));
+    }
+
+    [TestMethod]
+    public async Task VersionFourMigrationRetainsLegacyReservationsAndSettlesNewClaims()
+    {
+        CycleClaim legacy = Claim();
+        await Ledger.ClaimAsync(legacy, Token);
+        await Ledger.RecordAsync(legacy, Round(), Token);
+        await Ledger.RecordFinalStatusAsync(legacy, "complete", Token);
+        await ReadAsync("""
+            UPDATE monthly_budgets SET reserved_micro_usd = 1000000;
+            ALTER TABLE claims DROP COLUMN settlement_eligible;
+            ALTER TABLE claims DROP COLUMN request_pending;
+            ALTER TABLE claims DROP COLUMN released_micro_usd;
+            PRAGMA user_version = 4;
+            """);
+        await Ledger.RecordFinalStatusAsync(legacy, "complete", Token);
+        Assert.AreEqual(1_000_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+        CycleClaim next = Claim("new");
+        await Ledger.ClaimAsync(next, Token);
+        await Ledger.RecordAsync(next, Round(1, 0.2m), Token);
+        await Ledger.RecordAsync(next, Round(2, 0.3m), Token);
+        await Ledger.RecordFinalStatusAsync(next, "incomplete", Token);
+        Assert.AreEqual(1_500_000L, await ReadAsync("SELECT reserved_micro_usd FROM monthly_budgets;"));
+        Assert.AreEqual(2L, await ReadAsync("SELECT count(*) FROM claims;"));
+        Assert.AreEqual(3L, await ReadAsync("SELECT count(*) FROM rounds;"));
     }
 }

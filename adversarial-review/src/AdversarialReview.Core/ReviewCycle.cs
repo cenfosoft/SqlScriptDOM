@@ -54,13 +54,13 @@ public interface IReviewSpendLedger
     // Implementations must durably reserve the whole cycle atomically across all PRs.
     Task ClaimAsync(CycleClaim claim, CancellationToken cancellationToken);
 
-    // Revalidate the reservation before each request and return its absolute expiry.
+    // Revalidate and durably mark the next request pending; return the reservation expiry.
     Task<DateTimeOffset> EnsureActiveAsync(CycleClaim claim, CancellationToken cancellationToken);
 
     // Unknown usage and reported budget overruns retain the full reservation for reconciliation.
     Task RecordAsync(CycleClaim claim, ReviewRound round, CancellationToken cancellationToken);
 
-    // Final status is persisted with the authorization and SHA for auditability.
+    // Close the cycle and release known surplus once; pending/unknown billing retains its reservation.
     Task RecordFinalStatusAsync(CycleClaim claim, string status, CancellationToken cancellationToken);
 }
 
@@ -125,13 +125,6 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                     diagnostics.Add("PR state changed; no further model calls were made.");
                     break;
                 }
-                DateTimeOffset expires = await ledger.EnsureActiveAsync(claim, cancellationToken);
-                TimeSpan leaseRemaining = expires - (timeProvider ?? TimeProvider.System).GetUtcNow();
-                if (leaseRemaining <= TimeSpan.Zero)
-                {
-                    diagnostics.Add("Spend reservation expired; no further provider calls were made.");
-                    break;
-                }
                 ModelSelection selection = ModelRotation.Select(configuration, run.HeadSha, run.HeadSha,
                     Renumber([.. priorHistory, .. completed]), provider.IsAvailable);
                 decimal remaining = claim.MaximumCostUsd - spent;
@@ -157,6 +150,13 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                 (string Reason, string Response)? rejected = null;
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 TimeSpan configuredTimeout = TimeSpan.FromSeconds(configuration.Limits.TimeoutSeconds!.Value);
+                DateTimeOffset expires = await ledger.EnsureActiveAsync(claim, cancellationToken);
+                TimeSpan leaseRemaining = expires - (timeProvider ?? TimeProvider.System).GetUtcNow();
+                if (leaseRemaining <= TimeSpan.Zero)
+                {
+                    diagnostics.Add("Spend reservation expired; no further provider calls were made.");
+                    break;
+                }
                 timeout.CancelAfter(leaseRemaining < configuredTimeout ? leaseRemaining : configuredTimeout);
                 try
                 {
