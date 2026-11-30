@@ -14,10 +14,10 @@ public sealed class IngestionTests
         FoundationTests.OtherSha, "allancascante", "adversarial-review:run", 50, DateTimeOffset.UtcNow, 70, 2, 10, 2);
 
     internal static byte[] Zip(string check = "build", string platform = "windows", string rawPath = "raw.log",
-        string? extraPath = null, bool tamper = false, int attributes = 0, string? head = null)
+        string? extraPath = null, bool tamper = false, int attributes = 0, string? head = null, int pullRequest = 1)
     {
         byte[] raw = Encoding.UTF8.GetBytes("Raw deterministic evidence; never executed.");
-        var manifest = new EvidenceManifest("1.0", new("owner/repo", 1, head ?? FoundationTests.Sha, 70, 2),
+        var manifest = new EvidenceManifest("1.0", new("owner/repo", pullRequest, head ?? FoundationTests.Sha, 70, 2),
             check, platform, "passed", [new(rawPath, raw.Length, Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant())]);
         using MemoryStream output = new();
         using (ZipArchive archive = new(output, ZipArchiveMode.Create, leaveOpen: true))

@@ -41,8 +41,9 @@ public sealed class TrustedAdmission(GitHubReviewApi api)
             throw new ContractException("PR identity, current head, state, base repository, or opt-in label is invalid.");
         long repositoryId = root.GetProperty("base").GetProperty("repo").GetProperty("id").GetInt64();
         long headRepositoryId = root.GetProperty("head").GetProperty("repo").GetProperty("id").GetInt64();
+        string? headBranch = root.GetProperty("head").GetProperty("ref").GetString();
         string baseSha = root.GetProperty("base").GetProperty("sha").GetString()!;
-        if (repositoryId <= 0 || headRepositoryId <= 0 || !Contracts.IsSha(baseSha))
+        if (repositoryId <= 0 || headRepositoryId <= 0 || string.IsNullOrEmpty(headBranch) || !Contracts.IsSha(baseSha))
             throw new ContractException("GitHub PR repository identities or base SHA are invalid.");
 
         JsonElement[] events = await api.ListAsync($"{api.Route}/issues/{request.PullRequest}/events", null, cancellationToken);
@@ -70,10 +71,13 @@ public sealed class TrustedAdmission(GitHubReviewApi api)
             || validation.GetProperty("status").GetString() != "completed"
             || validation.GetProperty("conclusion").GetString() != "success"
             || validation.GetProperty("head_sha").GetString() != request.HeadSha
-            || !validation.GetProperty("pull_requests").EnumerateArray().Any(p =>
+            || validation.GetProperty("head_branch").GetString() != headBranch)
+            throw new ContractException("Validation run is not successful authoritative evidence for this exact PR head and attempt.");
+        JsonElement[] associatedPullRequests = validation.GetProperty("pull_requests").EnumerateArray().ToArray();
+        if (associatedPullRequests.Length != 0 && !associatedPullRequests.Any(p =>
                 p.GetProperty("number").GetInt32() == request.PullRequest
                 && p.GetProperty("head").GetProperty("sha").GetString() == request.HeadSha))
-            throw new ContractException("Validation run is not successful authoritative evidence for this exact PR head and attempt.");
+            throw new ContractException("Validation run is associated with a different PR or head.");
         string workflowFile = $"{api.Route}/contents/.github/workflows/pr-validation.yml";
         using JsonDocument trustedWorkflow = await api.GetAsync($"{workflowFile}?ref={request.ConfigurationSha}", cancellationToken);
         using JsonDocument evaluatedWorkflow = await api.GetAsync($"{workflowFile}?ref={request.HeadSha}", cancellationToken);
