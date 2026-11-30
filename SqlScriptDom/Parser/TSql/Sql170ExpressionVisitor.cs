@@ -27,13 +27,18 @@ namespace Microsoft.SqlServer.TransactSql.ScriptDom
         public override void ExplicitVisit(FunctionCall node)
         {
             if (!string.Equals(node.FunctionName?.Value, "VECTOR_DISTANCE", StringComparison.OrdinalIgnoreCase) ||
-                node.Parameters.Count < 4 ||
-                node.Parameters[3] is not IntegerLiteral { Value: var value } literal)
+                node.Parameters.Count < 4)
             {
                 return;
             }
 
-            if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int dimension) ||
+            IntegerLiteral literal = node.Parameters[3] as IntegerLiteral;
+            if (literal == null)
+            {
+                return;
+            }
+
+            if (!int.TryParse(literal.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int dimension) ||
                 dimension < MinimumVectorDimension ||
                 dimension > MaximumVectorDimension)
             {

@@ -135,6 +135,11 @@ Apply the label **after** the checks finish. The trusted
 validation run for the head is incomplete or failed. To review a new commit,
 remove and reapply the label.
 
+The unfiltered SqlDom test gate requires at least 1,176 tests and rejects any
+failure or skipped test. Additional tests may increase the total without
+requiring a workflow change; maintainers should update the minimum as the
+baseline grows. A count alone does not establish that the intended tests ran.
+
 Auto-merge uses GitHub's auto-merge with a merge commit, bound to the evaluated
 head SHA. Branch protection still applies, so GitHub merges only after the required
 human approval and checks. A later run that is not eligible disables auto-merge.

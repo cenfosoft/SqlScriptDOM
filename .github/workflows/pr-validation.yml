@@ -158,7 +158,7 @@ jobs:
             ForEach-Object { Write-Warning "Coverage report exceeds 20 MiB and was removed."; Remove-Item $_.FullName }
           if ($exitCode -ne 0) { exit $exitCode }
 
-      - name: Require all 1,176 tests to pass
+      - name: Require the complete SqlDom suite to pass
         id: test-count
         if: ${{ always() && (steps.windows-tests.outcome == 'success' || steps.ubuntu-tests.outcome == 'success') }}
         shell: pwsh
@@ -176,8 +176,8 @@ jobs:
           $notExecuted = [int]$counters.notExecuted
           Write-Host "SqlDom tests: total=$total passed=$passed failed=$failed notExecuted=$notExecuted"
 
-          if ($total -ne 1176 -or $passed -ne 1176 -or $failed -ne 0 -or $notExecuted -ne 0) {
-            throw "The complete SqlDom suite must report exactly 1,176 passed tests, with no failures or skipped tests."
+          if ($total -lt 1176 -or $passed -ne $total -or $failed -ne 0 -or $notExecuted -ne 0) {
+            throw "The complete SqlDom suite must report at least 1,176 tests, all passed, with no failures or skipped tests."
           }
 
       - name: Record trusted test-run metadata
