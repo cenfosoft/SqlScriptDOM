@@ -63,23 +63,29 @@ public sealed class CopilotReviewProvider : IReviewProvider
         if (request.MaxInputTokens <= 0 || request.MaxOutputTokens <= 0 || request.MaximumCostUsd <= 0
             || request.MaxInputTokens > (model.MaximumPromptTokens ?? model.MaximumContextTokens)
             || (long)request.MaxInputTokens + request.MaxOutputTokens > model.MaximumContextTokens)
-            throw new ContractException("Copilot request limits are invalid or exceed the discovered model limits.");
+            throw new ProviderFailureException(ProviderFailure.ModelLimits);
         Contracts.Validate(request.Context, "review-context");
         ReportRenderer.RejectCredentialData(request.Context, []);
         var session = CreateSessionConfig(request, trustedPrompt, billing);
         CopilotReply reply = await runtime.ReviewAsync(session, request.Context, cancellationToken);
         if (reply.Usage.Length == 0 || reply.Usage.Length > 1000)
-            throw new ContractException("Copilot returned no complete bounded usage accounting; cost remains unknown.");
+            throw new ProviderFailureException(ProviderFailure.MissingUsage);
         long input = 0, output = 0;
         decimal nanoUnits = 0;
         foreach (AssistantUsageData usage in reply.Usage)
         {
-            if (usage.Model != request.Model.Model || usage.InputTokens is null or < 0
-                || usage.OutputTokens is null or < 0 || usage.AiCreditsStatus != AiCreditsStatus.Complete
+            if (usage.Model != request.Model.Model)
+                throw new ProviderFailureException(ProviderFailure.UsageModelMismatch);
+            if (usage.InputTokens is null or < 0 || usage.OutputTokens is null or < 0)
+                throw new ProviderFailureException(ProviderFailure.UsageTokensInvalid);
+            if (usage.AiCreditsStatus != AiCreditsStatus.Complete
                 || usage.CopilotUsage is null || !double.IsFinite(usage.CopilotUsage.TotalNanoAiu)
-                || usage.CopilotUsage.TotalNanoAiu < 0 || usage.ContentFilterTriggered is true
-                || usage.FinishReason is not ("stop" or "end_turn"))
-                throw new ContractException("Copilot accounting is incomplete, substituted, filtered, or truncated; cost remains unconfirmed.");
+                || usage.CopilotUsage.TotalNanoAiu < 0)
+                throw new ProviderFailureException(ProviderFailure.UsageBillingIncomplete);
+            if (usage.ContentFilterTriggered is true)
+                throw new ProviderFailureException(ProviderFailure.UsageFiltered);
+            if (usage.FinishReason is not ("stop" or "end_turn"))
+                throw new ProviderFailureException(ProviderFailure.UsageFinishReason);
             input = checked(input + usage.InputTokens.Value);
             output = checked(output + usage.OutputTokens.Value);
             nanoUnits += checked((decimal)usage.CopilotUsage.TotalNanoAiu);

@@ -175,7 +175,10 @@ public sealed class CopilotTests
         foreach (AssistantUsageData[] usage in variants)
         {
             var runtime = new Runtime { Reply = new("[]", usage, 1) };
-            await Assert.ThrowsExceptionAsync<ContractException>(() => Provider(runtime).ReviewAsync(Request(), CancellationToken.None));
+            if (usage.Length != 0 && usage[0].CopilotUsage?.TotalNanoAiu == double.MaxValue)
+                await Assert.ThrowsExceptionAsync<ContractException>(() => Provider(runtime).ReviewAsync(Request(), CancellationToken.None));
+            else
+                await Assert.ThrowsExceptionAsync<ProviderFailureException>(() => Provider(runtime).ReviewAsync(Request(), CancellationToken.None));
             Assert.AreEqual(1, runtime.Calls);
         }
     }
@@ -186,16 +189,63 @@ public sealed class CopilotTests
         var runtime = new Runtime();
         foreach (ModelRequest request in new[]
         {
-            Request() with { Model = new(CopilotModelCatalog.Provider, "disabled", true) },
             Request() with { MaxInputTokens = 0 },
             Request() with { MaxInputTokens = 5001 },
             Request() with { MaxOutputTokens = 10000 },
-            Request() with { MaximumCostUsd = 0 },
-            Request() with { Context = "{}" }
+            Request() with { MaximumCostUsd = 0 }
         })
-            await Assert.ThrowsExceptionAsync<ContractException>(() => Provider(runtime).ReviewAsync(request, CancellationToken.None));
+            await Assert.ThrowsExceptionAsync<ProviderFailureException>(() => Provider(runtime).ReviewAsync(request, CancellationToken.None));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Provider(runtime).ReviewAsync(
+            Request() with { Model = new(CopilotModelCatalog.Provider, "disabled", true) }, CancellationToken.None));
+        await Assert.ThrowsExceptionAsync<ContractException>(() => Provider(runtime).ReviewAsync(
+            Request() with { Context = "{}" }, CancellationToken.None));
         Assert.ThrowsException<ContractException>(() => new CopilotReviewProvider(runtime, Catalog(), new(0, 0.01m), "trusted"));
         Assert.AreEqual(0, runtime.Calls);
+    }
+
+    [TestMethod]
+    public void SessionDiagnosticsUseOnlyAllowlistedCategoriesAndBoundedStatus()
+    {
+        var error = new SessionErrorData
+        {
+            ErrorType = "authorization", ErrorCode = "secret-code",
+            Message = "secret-message", StatusCode = 403
+        };
+        ProviderFailureException result = CopilotRuntime.ClassifySessionError(error);
+        Assert.AreEqual(ProviderFailure.SessionAuthorization, result.Failure);
+        Assert.AreEqual(403, result.ProviderStatusCode);
+        Assert.IsFalse(result.ToString().Contains("secret", StringComparison.Ordinal));
+        error.ErrorType = "secret-category";
+        error.StatusCode = 9999;
+        result = CopilotRuntime.ClassifySessionError(error);
+        Assert.AreEqual(ProviderFailure.SessionOther, result.Failure);
+        Assert.IsNull(result.ProviderStatusCode);
+        error.ErrorType = "quota";
+        error.ErrorCode = "billing_not_configured";
+        Assert.AreEqual(ProviderFailure.SessionBillingNotConfigured, CopilotRuntime.ClassifySessionError(error).Failure);
+    }
+
+    [TestMethod]
+    public async Task AccountingDiagnosticsDistinguishMissingSubstitutedAndFilteredUsage()
+    {
+        var runtime = new Runtime { Reply = new("[]", [], 1) };
+        ProviderFailureException missing = await Assert.ThrowsExceptionAsync<ProviderFailureException>(
+            () => Provider(runtime).ReviewAsync(Request(), CancellationToken.None));
+        Assert.AreEqual(ProviderFailure.MissingUsage, missing.Failure);
+
+        AssistantUsageData usage = Usage();
+        usage.Model = "another-model";
+        runtime.Reply = new("[]", [usage], 1);
+        ProviderFailureException substituted = await Assert.ThrowsExceptionAsync<ProviderFailureException>(
+            () => Provider(runtime).ReviewAsync(Request(), CancellationToken.None));
+        Assert.AreEqual(ProviderFailure.UsageModelMismatch, substituted.Failure);
+
+        usage = Usage();
+        usage.ContentFilterTriggered = true;
+        runtime.Reply = new("[]", [usage], 1);
+        ProviderFailureException filtered = await Assert.ThrowsExceptionAsync<ProviderFailureException>(
+            () => Provider(runtime).ReviewAsync(Request(), CancellationToken.None));
+        Assert.AreEqual(ProviderFailure.UsageFiltered, filtered.Failure);
     }
 
     [TestMethod]

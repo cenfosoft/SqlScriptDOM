@@ -14,6 +14,36 @@ public interface IReviewProvider
     Task<ModelResponse> ReviewAsync(ModelRequest request, CancellationToken cancellationToken);
 }
 
+public enum ProviderFailure
+{
+    ModelLimits,
+    SessionSetup,
+    Transport,
+    Timeout,
+    SessionAuthentication,
+    SessionAuthorization,
+    SessionPolicy,
+    SessionQuota,
+    SessionBillingNotConfigured,
+    SessionRateLimit,
+    SessionContextLimit,
+    SessionQuery,
+    SessionOther,
+    NoFinalMessage,
+    MissingUsage,
+    UsageModelMismatch,
+    UsageTokensInvalid,
+    UsageBillingIncomplete,
+    UsageFiltered,
+    UsageFinishReason
+}
+
+public sealed class ProviderFailureException(ProviderFailure failure, int? statusCode = null) : HttpRequestException
+{
+    public ProviderFailure Failure { get; } = failure;
+    public int? ProviderStatusCode { get; } = statusCode is >= 100 and <= 599 ? statusCode : null;
+}
+
 public sealed record CycleClaim(
     string Repository, int PullRequest, string HeadSha, string AuthorizationId,
     decimal MaximumCostUsd, decimal MonthlyLimitUsd, int MaximumRounds,
@@ -159,6 +189,15 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                 {
                     result = new(index + 1, selection.Entry.Provider, selection.Entry.Model, selection.Reason,
                         "1.0", null, null, 0, null, cancellationToken.IsCancellationRequested ? "cancelled" : "failed");
+                    if (error is ProviderFailureException providerFailure && Enum.IsDefined(providerFailure.Failure))
+                    {
+                        string status = providerFailure.ProviderStatusCode is int code ? $"; HTTP {code}" : "";
+                        diagnostics.Add($"Provider diagnostic: {providerFailure.Failure}{status}.");
+                    }
+                    else if (error is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                    {
+                        diagnostics.Add("Provider diagnostic: Timeout.");
+                    }
                     diagnostics.Add("Provider request failed or its usage was invalid; billing may be unknown. No automatic retry.");
                 }
                 // Persist even when the request was cancelled: losing this record risks replay/spend.
