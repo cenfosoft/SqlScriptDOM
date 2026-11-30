@@ -1,17 +1,19 @@
 # Repository governance evidence
 
-This page records the GitHub state inspected for HU-06 on 2026-11-09 UTC and the
-temporary status-check change made on 2026-11-21. It distinguishes settings read
-back from GitHub from requirements that still need an authorized maintainer or
-peer reviewer.
+This page records the GitHub state inspected for HU-06 on 2026-11-09 UTC, the
+temporary status-check change made on 2026-11-21, and the post-pilot restoration
+verified on 2026-11-30 UTC. Historical evidence below is dated; the branch and
+environment sections describe the latest verified settings.
 
 ## Protected `main` branch
 
-The GitHub branch-protection API confirmed these settings:
+The GitHub branch-protection API confirmed these settings on 2026-11-30 UTC:
 
 | Control | Verified configuration |
 |---|---|
-| Required checks | Temporarily: `foundation (windows-latest)`, `foundation (ubuntu-latest)` |
+| Required reviewer-tool checks | `foundation (windows-latest)`, `foundation (ubuntu-latest)` |
+| Required parser build/test checks | `build-and-test (windows-latest)`, `build-and-test (ubuntu-latest)` |
+| Required analysis check | `static-analysis` |
 | Branch must be up to date | Required |
 | Pull-request approval | At least one approval |
 | Stale approvals | Dismissed when new commits are pushed |
@@ -21,10 +23,30 @@ The GitHub branch-protection API confirmed these settings:
 | Force pushes / branch deletion | Disabled |
 | Code-owner approval | Not separately required |
 
-These are live repository settings, not merely workflow declarations. The
-two current required checks correspond to the Windows/Ubuntu foundation jobs.
+These are live repository settings, not merely workflow declarations. All five
+checks are bound to the GitHub Actions app (ID `15368`). The `build-and-test`
+aggregate jobs fail unless both build and test matrices succeed.
 
-## Temporary status-check relaxation — 2026-11-21
+## Post-pilot restoration - 2026-11-30
+
+The pilot temporarily removed required checks and PR approvals to allow direct
+debugging changes on `main`. After the paid review produced model findings and a
+JEV assessment, the owner requested restoration. The settings above were applied
+and read back through the branch-protection API, including administrator
+enforcement, no review bypass allowances, and blocked force pushes/deletion.
+
+PR #2 then reported `REVIEW_REQUIRED` and `BEHIND`; no merge was performed.
+Branches must incorporate current `main` and report all five checks on their new
+head SHA before merging. Existing green runs and spending-environment approvals
+do not replace a fresh peer approval after the latest push. Further repository
+changes, including this evidence update, must go through a PR.
+
+The existing protected spending environment and ledger ruleset were not relaxed.
+The ledger ruleset prevents deletion and force pushes but still does not restrict
+normal writers; implementing that restriction without blocking the workflow
+requires a separately verified writer identity/bypass design.
+
+## Historical status-check relaxation — 2026-11-21
 
 The open PRs report different check names: PR #14 reports `foundation`,
 `build`, and `test`; PR #15 reports `foundation`, `build-and-test`, and a failed
@@ -33,17 +55,17 @@ The open PRs report different check names: PR #14 reports `foundation`,
 and `static-analysis` contexts for every PR, so contexts absent from a branch
 blocked it even when its active build/test checks passed.
 
-To unblock PRs while the workflows are consolidated, `main` now requires only
-the two foundation checks. The old `build-and-test` and `static-analysis`
-requirements are temporarily disabled; their workflows still run where present,
-but their results do not block merges. This is a repository-wide relaxation, not
-a PR-specific bypass. Strict up-to-date enforcement and the one-human-approval,
-latest-push review, and stale-review dismissal requirements remain enabled.
-Restore required build/test and static-analysis checks after a stable, common
-set of status names reports on all PRs. Do not treat an omitted or failed check
-as a pass.
+To unblock PRs while the workflows were consolidated, `main` temporarily required
+only the two foundation checks. The old `build-and-test` and `static-analysis`
+requirements were disabled; their workflows still ran where present, but their
+results did not block merges. This was a repository-wide relaxation, not a
+PR-specific bypass. At that time, strict up-to-date enforcement and the
+one-human-approval, latest-push review, and stale-review dismissal requirements
+remained enabled. All five required checks were restored on 2026-11-30 after their
+names were verified against the current workflow and PR #2's check runs. An
+omitted or failed check must not be treated as a pass.
 
-PR #14's current conclusion is `CLEAN`: both required foundation checks and all
+PR #14's conclusion at that inspection was `CLEAN`: both required foundation checks and all
 four active build/test checks passed. The [foundation run](https://github.com/cenfosoft/SqlScriptDOM/actions/runs/42556963457)
 and [build/test run](https://github.com/cenfosoft/SqlScriptDOM/actions/runs/42556963459)
 are linked for reference.
@@ -98,18 +120,21 @@ records those check results.
 The recorded branch protection enforces the review gate. Passing CI does not
 substitute for a human peer review or approval.
 
-## Protected Actions environment: outstanding
+## Protected Actions environment
 
-The GitHub environment `adversarial-review` did not exist at inspection (the
-environment API returned 404). The preparation workflow names this environment,
-but that YAML reference alone does not create reviewer protection. An
-authorized maintainer must create it, select the approved reviewers, and
-configure its protection rules before it can serve as an approval gate.
+The environment was absent at the original inspection. On 2026-11-30, the API
+confirmed that `adversarial-review` exists, requires approval from `allancascante`,
+and permits deployments only from the `main` branch. Self-review remains allowed
+for the approved single-owner spending flow, and environment administrator bypass
+remains enabled. Neither setting was changed during branch-protection restoration.
+Spending approval is separate from the peer approval required to merge a PR.
 
-The reviewer roster/rotation and the team's recorded agreement on the review
-policy have not been verified. No screenshot of an approval is available while
-there is no configured environment or completed review. These are operational
-acceptance items, not evidence that can be supplied by a code change alone.
+The [paid pilot run](https://github.com/cenfosoft/SqlScriptDOM/actions/runs/46539713386)
+completed with one model round, findings, and a high JEV risk assessment. It
+stopped for an unresolved high finding, applied the human-review label, and did
+not enable auto-merge. Workflow success does not mean the PR is cleared to merge.
+The team's reviewer rotation and a screenshot of peer approval remain separate
+operational acceptance items.
 
 ## Evidence links
 
