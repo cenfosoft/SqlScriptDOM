@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "1.0",
+  "repository": "cenfosoft/SqlScriptDOM",
+  "month": "2026-11",
+  "reconciledAtUtc": "2026-11-30T23:47:02.345288+00:00",
+  "authorizedBy": "allancascante",
+  "authorization": "Release known historical surplus; account USD 2 of unknown costs conservatively as spent.",
+  "ledgerParentCommit": "66e530e72735e5d89f5295f13775fc46ab8c14e1",
+  "settlementCodeCommit": "53c42b2045d2675bf0547620886741e4712ba0f6",
+  "beforeMicroUsd": 17000000,
+  "releasedMicroUsd": 14840555,
+  "afterMicroUsd": 2159445,
+  "confirmedProviderInvoice": false,
+  "limitations": [
+    "Unknown round costs remain null; USD 2 is a conservative accounting charge, not confirmed billing.",
+    "Existing claim identities, final statuses, round usage and fingerprints are unchanged.",
+    "Historical claims remain ineligible for automatic settlement, preventing duplicate release.",
+    "The existing November monthly limit remains USD 20; the configured USD 40 applies next UTC month."
+  ],
+  "claims": [
+    {
+      "authorizationId": "github-label-1400568339-37654359666",
+      "maximumMicroUsd": 1000000,
+      "recordedEstimatedCostMicroUsd": null,
+      "accountedSpendMicroUsd": 1000000,
+      "releasedMicroUsd": 0,
+      "disposition": "full-authorization-ceiling-accounted-as-spent; actual-billing-unknown"
+    },
+    {
+      "authorizationId": "github-label-1400568339-37656067329",
+      "maximumMicroUsd": 1000000,
+      "recordedEstimatedCostMicroUsd": null,
+      "accountedSpendMicroUsd": 1000000,
+      "releasedMicroUsd": 0,
+      "disposition": "full-authorization-ceiling-accounted-as-spent; actual-billing-unknown"
+    },
+    {
+      "authorizationId": "github-label-1400568339-37724939490",
+      "maximumMicroUsd": 5000000,
+      "recordedEstimatedCostMicroUsd": 45013,
+      "accountedSpendMicroUsd": 45013,
+      "releasedMicroUsd": 4954987,
+      "disposition": "recorded-estimated-cost-retained; known-surplus-released"
+    },
+    {
+      "authorizationId": "github-label-1400568339-37727817917",
+      "maximumMicroUsd": 5000000,
+      "recordedEstimatedCostMicroUsd": 58600,
+      "accountedSpendMicroUsd": 58600,
+      "releasedMicroUsd": 4941400,
+      "disposition": "recorded-estimated-cost-retained; known-surplus-released"
+    },
+    {
+      "authorizationId": "github-label-1400568339-37739163555",
+      "maximumMicroUsd": 5000000,
+      "recordedEstimatedCostMicroUsd": 55832,
+      "accountedSpendMicroUsd": 55832,
+      "releasedMicroUsd": 4944168,
+      "disposition": "recorded-estimated-cost-retained; known-surplus-released"
+    }
+  ]
+}
