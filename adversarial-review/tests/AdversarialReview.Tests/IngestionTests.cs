@@ -188,6 +188,30 @@ public sealed class IngestionTests
     }
 
     [TestMethod]
+    public async Task SplitArtifactsExposeOnlyTheirOwnVerifiedRiskFiles()
+    {
+        using var handler = new EvidenceHandler();
+        foreach (var (check, platform) in CheckPolicy.Required)
+        {
+            string prefix = $"{check}-{(platform == "independent" ? platform : platform + "-latest")}-";
+            var artifact = handler.Artifacts.OfType<JsonObject>().Single(a =>
+                a["name"]!.GetValue<string>().StartsWith(prefix, StringComparison.Ordinal));
+            string path = check switch
+            {
+                "test" => "results/coverage.cobertura.xml",
+                "roslyn" => "roslyn.log",
+                _ => "semgrep.sarif"
+            };
+            handler.Archives[artifact["id"]!.GetValue<int>()] = Zip(check, platform, path);
+        }
+        using HttpClient http = new(handler);
+        var result = await new GitHubReviewEvidence(AdmissionTests.Api(http), http)
+            .CollectAsync(Admission(), CancellationToken.None);
+        CollectionAssert.AreEquivalent(new[] { "test-ubuntu/results/coverage.cobertura.xml",
+            "static-analysis/roslyn.log", "static-analysis/semgrep.sarif" }, result.Files.Keys.ToArray());
+    }
+
+    [TestMethod]
     public async Task CompleteAndMissingAnalyzerEvidenceAreDistinguished()
     {
         foreach (bool complete in new[] { true, false })
@@ -197,6 +221,7 @@ public sealed class IngestionTests
             IngestedEvidence result = await new GitHubReviewEvidence(AdmissionTests.Api(http), http)
                 .CollectAsync(Admission(), CancellationToken.None);
             Assert.AreEqual(complete ? 6 : 4, result.Checks.Length);
+            Assert.AreEqual(result.Checks.Length, result.Checks.Select(c => c.Artifact).Distinct().Count());
             Assert.AreEqual(complete, result.Blockers.Length == 0);
             if (!complete) StringAssert.Contains(string.Join(" ", result.Blockers), "semgrep");
         }

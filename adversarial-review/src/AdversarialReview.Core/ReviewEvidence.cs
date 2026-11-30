@@ -6,7 +6,13 @@ using System.Text.Json;
 
 namespace AdversarialReview;
 
-public sealed record IngestedEvidence(CheckResult[] Checks, string[] Blockers);
+public sealed record IngestedEvidence(CheckResult[] Checks, string[] Blockers)
+{
+    // Verified raw files needed for risk signals, keyed by "<source>/<path>".
+    public IReadOnlyDictionary<string, byte[]> Files { get; init; } = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+}
+
+public sealed record VerifiedArchive(string Conclusion, IReadOnlyDictionary<string, byte[]> Files);
 
 public static class ReviewEvidenceArchive
 {
@@ -14,6 +20,13 @@ public static class ReviewEvidenceArchive
 
     // Inspect in memory, never extract contributor-controlled paths into the host.
     public static CheckResult Verify(byte[] zip, EvidenceIdentity identity, string check, string platform, string reference)
+    {
+        VerifiedArchive archive = Open(zip, identity, check, platform, _ => false);
+        return new("1.0", identity.HeadSha, check, platform, archive.Conclusion, reference);
+    }
+
+    // Returns the manifest conclusion and the verified bytes of files selected by retain.
+    public static VerifiedArchive Open(byte[] zip, EvidenceIdentity identity, string check, string platform, Func<string, bool> retain)
     {
         if (zip.Length > MaximumArchiveBytes) throw new ContractException("Evidence archive exceeds its compressed byte ceiling.");
         try
@@ -23,6 +36,7 @@ public static class ReviewEvidenceArchive
             if (archive.Entries.Count is < 2 or > EvidenceManifest.MaximumFiles + 1)
                 throw new ContractException("Evidence archive entry count is invalid.");
             Dictionary<string, (long Bytes, string Sha256)> files = new(StringComparer.Ordinal);
+            Dictionary<string, byte[]> retained = new(StringComparer.Ordinal);
             HashSet<string> names = new(StringComparer.OrdinalIgnoreCase);
             string? manifestJson = null;
             long total = 0;
@@ -53,7 +67,10 @@ public static class ReviewEvidenceArchive
                 if (path == EvidenceManifest.FileName)
                     manifestJson = new UTF8Encoding(false, true).GetString(bytes);
                 else
+                {
                     files.Add(path, (bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()));
+                    if (retain(path)) retained.Add(path, bytes);
+                }
             }
             if (manifestJson is null) throw new ContractException("Evidence manifest is missing.");
             EvidenceManifest manifest = Contracts.Read<EvidenceManifest>(manifestJson, "evidence-manifest");
@@ -62,7 +79,7 @@ public static class ReviewEvidenceArchive
                 || manifest.Files.Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != manifest.Files.Length
                 || manifest.Files.Any(f => !files.TryGetValue(f.Path, out var actual) || actual.Bytes != f.Bytes || actual.Sha256 != f.Sha256))
                 throw new ContractException("Evidence manifest identity or raw file checksums do not match.");
-            return new("1.0", identity.HeadSha, check, platform, manifest.Conclusion, reference);
+            return new(manifest.Conclusion, retained);
         }
         catch (Exception error) when (error is InvalidDataException or DecoderFallbackException)
         {
@@ -91,6 +108,7 @@ public sealed class GitHubReviewEvidence(GitHubReviewApi api, HttpClient artifac
             $"{api.Route}/actions/runs/{admission.ValidationRunId}/attempts/{admission.ValidationAttempt}/jobs", "jobs", cancellationToken);
         List<CheckResult> checks = [];
         List<string> blockers = [];
+        Dictionary<string, byte[]> files = new(StringComparer.Ordinal);
         foreach ((string check, string platform) in CheckPolicy.Required)
         {
             string os = platform == "independent" ? platform : platform == "windows" ? "windows-latest" : "ubuntu-latest";
@@ -133,10 +151,21 @@ public sealed class GitHubReviewEvidence(GitHubReviewApi api, HttpClient artifac
             byte[] zip = await DownloadAsync(id, cancellationToken);
             var identity = new EvidenceIdentity(admission.Repository, admission.PullRequest, admission.HeadSha,
                 admission.ValidationRunId, admission.ValidationAttempt);
-            checks.Add(ReviewEvidenceArchive.Verify(zip, identity, check, platform, $"actions-artifact:{id}"));
+            string? riskFile = (check, platform) switch
+            {
+                ("test", "ubuntu") => "coverage.cobertura.xml",
+                ("semgrep", "independent") => "semgrep.sarif",
+                ("roslyn", "independent") => "roslyn.log",
+                _ => null
+            };
+            VerifiedArchive verified = ReviewEvidenceArchive.Open(zip, identity, check, platform,
+                path => riskFile is not null && path.Split('/')[^1] == riskFile);
+            checks.Add(new("1.0", admission.HeadSha, check, platform, verified.Conclusion, $"actions-artifact:{id}"));
+            string source = platform == "independent" ? "static-analysis" : $"{check}-{platform}";
+            foreach ((string path, byte[] bytes) in verified.Files) files.Add($"{source}/{path}", bytes);
         }
         blockers.AddRange(CheckPolicy.Blockers(admission.HeadSha, checks));
-        return new(checks.ToArray(), blockers.Distinct(StringComparer.Ordinal).ToArray());
+        return new(checks.ToArray(), blockers.Distinct(StringComparer.Ordinal).ToArray()) { Files = files };
     }
 
     private async Task<byte[]> DownloadAsync(long artifactId, CancellationToken cancellationToken)

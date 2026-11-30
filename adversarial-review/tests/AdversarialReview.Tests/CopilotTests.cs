@@ -214,29 +214,37 @@ public sealed class CopilotTests
     }
 
     [TestMethod]
-    public async Task ReportedOverrunsFailAndRetainReservation()
+    public async Task ReportedOverrunsAreReturnedForCycleAccounting()
     {
-        foreach (string field in new[] { "input", "output", "cost", "latency" })
+        foreach (string field in new[] { "input", "output", "cost" })
         {
             AssistantUsageData usage = Usage();
             if (field == "input") usage.InputTokens = 1001;
             if (field == "output") usage.OutputTokens = 201;
             if (field == "cost") usage.CopilotUsage!.TotalNanoAiu = 20_000_000_000;
-            var runtime = new Runtime { Reply = new("[]", [usage], field == "latency" ? -1 : 1) };
-            await Assert.ThrowsExceptionAsync<ContractException>(() => Provider(runtime).ReviewAsync(Request(), CancellationToken.None));
+            var runtime = new Runtime { Reply = new("[]", [usage], 1) };
+            ModelResponse response = await Provider(runtime).ReviewAsync(Request(), CancellationToken.None);
+            Assert.AreEqual(field == "input" ? 1001 : 12, response.InputTokens);
+            Assert.AreEqual(field == "output" ? 201 : 3, response.OutputTokens);
+            Assert.AreEqual(field == "cost" ? 0.2m : 0.001m, response.CostUsd);
         }
+        var invalidLatency = new Runtime { Reply = new("[]", [Usage()], -1) };
+        await Assert.ThrowsExceptionAsync<ContractException>(() =>
+            Provider(invalidLatency).ReviewAsync(Request(), CancellationToken.None));
     }
 
     [TestMethod]
-    public void ShippedConfigurationUsesDiscoveredDiverseModelsButRemainsDisabled()
+    public void ShippedConfigurationUsesDiscoveredDiverseModelsWithBilledLimits()
     {
         ReviewConfiguration config = ReviewConfiguration.Parse(File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "config", "review.json")));
-        Assert.IsFalse(config.Enabled);
+        Assert.IsTrue(config.Enabled);
         Assert.AreEqual(3, config.Models.Length);
         Assert.IsTrue(config.Models.All(m => m.Provider == CopilotModelCatalog.Provider));
         Assert.AreEqual(ReviewConfiguration.MaxRounds, config.Rounds);
-        Assert.IsTrue(config.ExecutionBlockers().Length > 0);
+        // The shipped conversion must match the documented rate: 1e9 nano-units per credit, USD 0.01 per credit.
+        new CopilotBillingConversion(config.CopilotBilling!.NanoUnitsPerCredit, config.CopilotBilling.UsdPerCredit).Validate();
+        Assert.AreEqual(100m, config.Limits.PerAuthorizationUsd!.Value / config.CopilotBilling.UsdPerCredit);
     }
 
     [TestMethod]
@@ -250,7 +258,8 @@ public sealed class CopilotTests
                 var runtime = new Runtime();
                 if (!completeBilling) runtime.Reply.Usage[0].AiCreditsStatus = AiCreditsStatus.Partial;
                 var cycle = new ReviewCycle(Provider(runtime), new SqliteReviewSpendLedger(database));
-                ReviewConfiguration config = FoundationTests.Config() with { Models = [Request().Model] };
+                ReviewConfiguration config = FoundationTests.Config() with
+                { Models = [Request().Model], CopilotBilling = new(1_000_000_000m, 0.01m) };
                 Task<CycleResult> Run() => cycle.RunAsync(config, FoundationTests.Run(),
                     new("allancascante", "adversarial-review:run", FoundationTests.Sha, "label-event-1", true, false),
                     new(FoundationTests.Sha, FoundationTests.OtherSha, "trusted", "untrusted", [], [], []),
