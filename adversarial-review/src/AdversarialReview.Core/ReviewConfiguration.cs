@@ -2,7 +2,9 @@ namespace AdversarialReview;
 
 public sealed record ReviewLimits(
     int? MaxInputTokens, int? MaxOutputTokens, int? TimeoutSeconds, int? MaxRetries,
-    decimal? PerAuthorizationUsd, decimal? MonthlyUsd);
+    decimal? PerAuthorizationUsd, decimal? MonthlyUsd,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? MaxOutputTokensPerRound = null);
 
 public sealed record ModelEntry(string Provider, string Model, bool Enabled);
 

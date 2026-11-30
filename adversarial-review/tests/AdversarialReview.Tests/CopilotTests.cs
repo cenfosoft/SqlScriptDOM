@@ -294,7 +294,7 @@ public sealed class CopilotTests
         Assert.AreEqual(ReviewConfiguration.MaxRounds, config.Rounds);
         // The shipped conversion must match the documented rate: 1e9 nano-units per credit, USD 0.01 per credit.
         new CopilotBillingConversion(config.CopilotBilling!.NanoUnitsPerCredit, config.CopilotBilling.UsdPerCredit).Validate();
-        Assert.AreEqual(100m, config.Limits.PerAuthorizationUsd!.Value / config.CopilotBilling.UsdPerCredit);
+        Assert.AreEqual(500m, config.Limits.PerAuthorizationUsd!.Value / config.CopilotBilling.UsdPerCredit);
     }
 
     [TestMethod]
