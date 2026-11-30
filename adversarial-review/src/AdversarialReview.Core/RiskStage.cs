@@ -38,7 +38,9 @@ public static class RiskStage
 
     private static bool IsSensitivePath(string path)
     {
-        string[] prefixes = [".github/", "adversarial-review/", "Test/", "tools/", "scripts/"];
+        if (path.StartsWith("Test/", StringComparison.OrdinalIgnoreCase))
+            return false;
+        string[] prefixes = [".github/", "adversarial-review/", "tools/", "scripts/"];
         string[] extensions = [".props", ".targets", ".csproj", ".proj", ".sln", ".slnx"];
         string[] names = ["global.json", "NuGet.config", ".editorconfig", ".semgrep.yml"];
         return prefixes.Any(p => path.StartsWith(p, StringComparison.OrdinalIgnoreCase))

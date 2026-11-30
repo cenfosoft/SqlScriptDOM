@@ -162,10 +162,14 @@ Those manifests establish integrity, not authenticity: PR-controlled validation
 code can fabricate its outputs. Retain the required human review and branch
 protection; these artifacts alone cannot establish that a PR is safe.
 
-Changes to `.github/`, `adversarial-review/`, `Test/`, `tools/`, `scripts/`,
+Changes to `.github/`, `adversarial-review/`, `tools/`, `scripts/`,
 build project/property/target/solution files, `global.json`, `NuGet.config`,
 `.editorconfig`, and `.semgrep.yml` require human review regardless of the JEV
-classification. Both old and new names of renamed files are checked.
+classification, except paths under `Test/`. Both old and new names of renamed
+files are checked. The owner approved this exception for all changes under
+`Test/`, including deletions and build files, for the pilot. Executable tests and
+build files can alter or fabricate CI evidence, so this exception increases the
+risk of misleading signals; required human PR approval remains in force.
 
 | Signal | Source |
 |---|---|
