@@ -224,12 +224,43 @@ available. `SessionOther` and `NoFinalMessage` remain inconclusive.
 `MissingUsage` and `Usage*` indicate that usage, billing, model identity, filtering,
 or finish metadata could not be accepted.
 
-The SDK's raw logs remain disabled: provider messages, prompts, responses,
-credentials, request IDs, and arbitrary error strings are not recorded. Older
+The SDK's raw logs remain disabled: provider messages, prompts, raw responses,
+credentials, request IDs, and arbitrary error strings are not published. Older
 runs cannot be diagnosed retroactively with these categories. A failed round
 does not establish whether a provider call was billed; reconcile external billing
 and the retained reservation before authorizing a new run. These diagnostics do
 not enable retries or change the fail-closed review and budget policies.
+
+### Recovering a malformed Copilot reply
+
+`malformed` means a reply was received but rejected. It need not be invalid JSON:
+the findings may, for example, cite lines outside the admitted files. When the
+`adversarial-review` environment has a valid RSA public certificate in
+`COPILOT_SMOKE_RECIPIENT_CERT`, the workflow saves the validator's reason and
+the reply (up to 2 MiB, with recognized credentials redacted) alongside the
+run, attempt, PR, SHA, model and round in a separate CMS/AES-256-GCM artifact.
+Only ciphertext is uploaded; no input prompt, review context, or SDK log is
+collected by this capture. The private key stays off GitHub.
+
+Download within **one day**. On a private machine with **OpenSSL 3 or newer**,
+set `RUN_ID`, `ATTEMPT`, and `KEY_DIR` (the local directory containing `cert.pem`
+and `key.pem` for that recipient), then run:
+
+```bash
+umask 077
+dir=$(mktemp -d)
+gh run download "$RUN_ID" -R cenfosoft/SqlScriptDOM \
+  -n "malformed-response-$RUN_ID-$ATTEMPT" -D "$dir"
+openssl cms -decrypt -inform DER -in "$dir/malformed-response.cms" \
+  -recip "$KEY_DIR/cert.pem" -inkey "$KEY_DIR/key.pem" -out "$dir/diagnostic.json"
+```
+
+Inspect `reason` and `response` locally. Treat the response as untrusted text;
+do not execute it or paste the decrypted file into Actions or a PR. Delete the
+local copy after diagnosis. Renew the public certificate before it expires.
+If the recipient is missing or unusable, or encryption fails, no plaintext
+fallback is written: the rejection, accounting and no-retry behavior are unchanged.
+Runs made before capture was enabled cannot be recovered.
 
 ### Future investigation: new warnings against the base commit
 

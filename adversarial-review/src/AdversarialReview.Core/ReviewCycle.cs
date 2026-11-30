@@ -66,7 +66,10 @@ public interface IReviewSpendLedger
 
 public sealed record CycleResult(AuditReport Report, string[] Diagnostics);
 
-public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger ledger, TimeProvider? timeProvider = null)
+public delegate Task CaptureRejectedReply(ReviewRun run, ReviewRound round, string reason, string response);
+
+public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger ledger, TimeProvider? timeProvider = null,
+    CaptureRejectedReply? captureRejectedReply = null)
 {
     public async Task<CycleResult> RunAsync(
         ReviewConfiguration configuration, ReviewRun run, AuthorizationContext authorization,
@@ -151,6 +154,7 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                     roundOutputTokens, requestId, remaining);
                 ReviewRound result;
                 Finding[] accepted = [];
+                (string Reason, string Response)? rejected = null;
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 TimeSpan configuredTimeout = TimeSpan.FromSeconds(configuration.Limits.TimeoutSeconds!.Value);
                 timeout.CancelAfter(leaseRemaining < configuredTimeout ? leaseRemaining : configuredTimeout);
@@ -179,11 +183,13 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                                 && Contracts.Write(previous, "finding") != Contracts.Write(f, "finding")))
                                 throw new ContractException("Conflicting findings reuse an identifier.");
                         }
-                        catch (ContractException)
+                        catch (ContractException error)
                         {
                             result = result with { Outcome = "malformed" };
                             accepted = [];
                             diagnostics.Add("Model output was rejected; response content is not logged.");
+                            if (captureRejectedReply is not null)
+                                rejected = (error.Message, response.FindingsJson);
                         }
                     }
                 }
@@ -206,6 +212,26 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                 using CancellationTokenSource settlement = new(TimeSpan.FromSeconds(30));
                 await ledger.RecordAsync(claim, result, settlement.Token);
                 completed.Add(result);
+                if (rejected is { } invalid && captureRejectedReply is not null)
+                {
+                    if (System.Text.Encoding.UTF8.GetByteCount(invalid.Response) > Contracts.MaximumDocumentBytes)
+                        diagnostics.Add("Rejected reply exceeds the diagnostic size limit; no copy retained.");
+                    else
+                    {
+                        try
+                        {
+                            await captureRejectedReply(run, result, ReportRenderer.Redact(invalid.Reason, secrets),
+                                ReportRenderer.Redact(invalid.Response, secrets));
+                            diagnostics.Add("Encrypted malformed-response diagnostic created for this attempt.");
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                            OperationCanceledException or System.ComponentModel.Win32Exception or InvalidOperationException
+                            or System.Text.RegularExpressions.RegexMatchTimeoutException)
+                        {
+                            diagnostics.Add("Could not save encrypted malformed-response diagnostic; no plaintext fallback.");
+                        }
+                    }
+                }
                 if (result.EstimatedCostUsd is decimal cost) spent += cost;
                 foreach (Finding finding in accepted)
                 {

@@ -1,5 +1,9 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Microsoft.Data.Sqlite;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
 
 namespace AdversarialReview.Tests;
 
@@ -50,15 +54,16 @@ public sealed class CycleTests
     private static Task<CycleResult> Run(
         Provider provider, Ledger ledger, ReviewConfiguration? config = null,
         Func<CancellationToken, Task<PullRequestState>>? readState = null,
-        CheckResult[]? checks = null, ReviewRound[]? history = null, ReviewFile[]? files = null)
+        CheckResult[]? checks = null, ReviewRound[]? history = null, ReviewFile[]? files = null,
+        CaptureRejectedReply? capture = null, string[]? secrets = null)
     {
         var context = new ReviewContext(FoundationTests.Sha, FoundationTests.OtherSha,
             "Trusted guidance", "Untrusted diff", files ?? [], [], []);
-        return new ReviewCycle(provider, ledger).RunAsync(config ?? FoundationTests.Config(),
+        return new ReviewCycle(provider, ledger, captureRejectedReply: capture).RunAsync(config ?? FoundationTests.Config(),
             FoundationTests.Run(), new("allancascante", "adversarial-review:run", FoundationTests.Sha,
                 "label-event-1", true, false), context, checks ?? FoundationTests.Checks(), history ?? [],
             readState ?? (_ => Task.FromResult(new PullRequestState(FoundationTests.Sha, true, false))),
-            10000, [], CancellationToken.None);
+            10000, secrets ?? [], CancellationToken.None);
     }
 
     [TestMethod]
@@ -66,7 +71,8 @@ public sealed class CycleTests
     {
         var provider = new Provider();
         var ledger = new Ledger();
-        CycleResult result = await Run(provider, ledger);
+        CycleResult result = await Run(provider, ledger, capture: (_, _, _, _) =>
+            throw new AssertFailedException("Accepted responses must not be captured."));
         Assert.AreEqual("complete", result.Report.Status);
         CollectionAssert.AreEqual(new[] { "first", "second", "first" },
             provider.Requests.Select(r => r.Model.Model).ToArray());
@@ -139,6 +145,76 @@ public sealed class CycleTests
         Assert.IsTrue(AuditEngine.RequiresHumanReview(result.Report));
         Assert.AreEqual("malformed", ledger.Records.Single().Outcome);
         Assert.AreEqual(1, provider.Requests.Count);
+    }
+
+    [TestMethod]
+    public async Task RejectedReplyCanBeDecryptedWithoutPublishingIt()
+    {
+        const string marker = "private-reply-sentinel";
+        const string secret = "test-credential-only";
+        string reply = $"```json\n{marker}: {secret}\n```";
+        var provider = new Provider { Respond = (_, _) => Task.FromResult(new ModelResponse(reply, 10, 5, 1, 0.1m)) };
+        DirectoryInfo temp = Directory.CreateTempSubdirectory("review-cms-");
+        try
+        {
+            using RSA rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=offline-test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+            string recipient = Path.Combine(temp.FullName, "recipient.pem");
+            File.WriteAllText(recipient, cert.ExportCertificatePem());
+            string gitOpenSsl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "Git", "mingw64", "bin", "openssl.exe");
+            string openssl = OperatingSystem.IsWindows() && File.Exists(gitOpenSsl) ? gitOpenSsl : "openssl";
+            var result = await Run(provider, new Ledger(), secrets: [secret],
+                capture: new EncryptedReplyCapture(temp.FullName, openssl).SaveAsync);
+            string publicOutput = Contracts.Write(result.Report, "audit-report") + ReportRenderer.Render(result.Report)
+                + string.Join("\n", result.Diagnostics);
+            Assert.IsFalse(publicOutput.Contains(marker, StringComparison.Ordinal));
+            Assert.IsFalse(publicOutput.Contains(secret, StringComparison.Ordinal));
+            string cipher = Path.Combine(temp.FullName, "malformed-response.cms");
+            CollectionAssert.AreEquivalent(new[] { recipient, cipher }, Directory.GetFiles(temp.FullName));
+            Assert.IsFalse(System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(cipher)).Contains(marker, StringComparison.Ordinal));
+
+            string testKey = Path.Combine(temp.FullName, "ephemeral.pem");
+            File.WriteAllText(testKey, rsa.ExportPkcs8PrivateKeyPem());
+            var start = new ProcessStartInfo(openssl)
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                ArgumentList = { "cms", "-decrypt", "-inform", "DER", "-in", cipher, "-recip", recipient, "-inkey", testKey }
+            };
+            using Process decrypt = Process.Start(start)!;
+            string plaintext = await decrypt.StandardOutput.ReadToEndAsync();
+            await decrypt.WaitForExitAsync();
+            Assert.AreEqual(0, decrypt.ExitCode, await decrypt.StandardError.ReadToEndAsync());
+            using var diagnostic = JsonDocument.Parse(plaintext);
+            JsonElement data = diagnostic.RootElement;
+            Assert.AreEqual(reply.Replace(secret, "[REDACTED]"), data.GetProperty("response").GetString());
+            StringAssert.Contains(data.GetProperty("reason").GetString(), "Malformed JSON");
+            Assert.AreEqual(FoundationTests.Sha, data.GetProperty("headSha").GetString());
+            Assert.AreEqual(result.Report.Run.WorkflowRunId, data.GetProperty("workflowRunId").GetInt64());
+            Assert.AreEqual(1, data.GetProperty("round").GetInt32());
+            Assert.AreEqual("first", data.GetProperty("model").GetString());
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task CaptureFailureKeepsKnownCostAndStopsWithoutRetry()
+    {
+        var ledger = new Ledger();
+        var provider = new Provider { Respond = (_, _) => Task.FromResult(new ModelResponse("invalid", 10, 5, 1, 0.1m)) };
+        var result = await Run(provider, ledger, capture: (_, round, _, _) =>
+        {
+            Assert.AreEqual(round, ledger.Records.Single());
+            throw new IOException("private-capture-error");
+        });
+        Assert.AreEqual("malformed", result.Report.Rounds.Single().Outcome);
+        Assert.AreEqual(0.1m, ledger.Records.Single().EstimatedCostUsd);
+        Assert.AreEqual("human-review-required", ledger.FinalStatus);
+        Assert.AreEqual(1, provider.Requests.Count);
+        Assert.AreEqual(0, result.Report.Findings.Length);
+        StringAssert.Contains(string.Join("", result.Diagnostics), "Could not save encrypted");
+        Assert.IsFalse(ReportRenderer.Render(result.Report).Contains("private-capture-error", StringComparison.Ordinal));
     }
 
     [TestMethod]

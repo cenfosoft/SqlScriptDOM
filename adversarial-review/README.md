@@ -324,7 +324,7 @@ matrices and build/test commands while publishing raw build logs and TRX results
 including failures where output is available. Drafts are skipped; ready-for-review
 events start validation. [Foundation validation](../.github/workflows/adversarial-review-validation.yml)
 runs the offline tool tests on Windows and Ubuntu, without model credentials or PR
-write permission. The unfiltered suite must run at least 238 tests, all passing
+write permission. The unfiltered suite must run at least 240 tests, all passing
 with no skips; maintainers should increase this minimum as the suite grows. The
 count alone does not establish that the intended tests ran. Artifacts currently use the repository's existing
 retention setting; the team must approve a retention policy before live review.
@@ -527,6 +527,9 @@ even when a larger retry allowance is configured: an allowance is a ceiling, not
 requirement to retry. Known usage is recorded; unknown usage stays unknown and
 retains the full reservation. Settlement is attempted with a separate bounded token
 after request cancellation. Storage errors propagate instead of losing accounting.
+For a `malformed` round, the protected workflow can also save a one-day
+[encrypted rejection diagnostic](../docs/jev-risk-assessment.md#recovering-a-malformed-copilot-reply).
+The offline round-trip test needs OpenSSL 3 or newer (not macOS LibreSSL).
 
 Prior model history is explicit input tied to the evaluated SHA. The trusted host
 must authenticate its origin and persist each outcome before acknowledging a run.
