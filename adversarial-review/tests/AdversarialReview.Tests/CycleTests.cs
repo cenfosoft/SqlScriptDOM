@@ -162,11 +162,13 @@ public sealed class CycleTests
             using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
             string recipient = Path.Combine(temp.FullName, "recipient.pem");
             File.WriteAllText(recipient, cert.ExportCertificatePem());
-            string gitOpenSsl = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "Git", "mingw64", "bin", "openssl.exe");
-            string openssl = OperatingSystem.IsWindows() && File.Exists(gitOpenSsl) ? gitOpenSsl : "openssl";
+            const string openssl = "openssl";
+            var capture = new EncryptedReplyCapture(temp.FullName, openssl);
+            Task? saved = null;
             var result = await Run(provider, new Ledger(), secrets: [secret],
-                capture: new EncryptedReplyCapture(temp.FullName, openssl).SaveAsync);
+                capture: (run, round, reason, response) => saved = capture.SaveAsync(run, round, reason, response));
+            Assert.IsNotNull(saved);
+            await saved; // Surface the original exception for this synthetic fixture, not in the live audit.
             string publicOutput = Contracts.Write(result.Report, "audit-report") + ReportRenderer.Render(result.Report)
                 + string.Join("\n", result.Diagnostics);
             Assert.IsFalse(publicOutput.Contains(marker, StringComparison.Ordinal));

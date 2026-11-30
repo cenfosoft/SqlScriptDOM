@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+
 namespace AdversarialReview;
 
 public sealed class EncryptedReplyCapture(string directory, string openSslExecutable)
@@ -15,6 +16,8 @@ public sealed class EncryptedReplyCapture(string directory, string openSslExecut
                 Path.Combine(directory, "recipient.pem") }
         };
         start.Environment.Clear();
+        if (OperatingSystem.IsWindows())
+            start.Environment["SystemRoot"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using Process process = Process.Start(start) ?? throw new IOException("Could not start encryption.");
         try
@@ -30,7 +33,7 @@ public sealed class EncryptedReplyCapture(string directory, string openSslExecut
                 }, Contracts.JsonOptions, timeout.Token);
             }
             await Task.WhenAll(drain, process.WaitForExitAsync(timeout.Token));
-            if (process.ExitCode != 0) throw new IOException("CMS encryption failed.");
+            if (process.ExitCode != 0) throw new IOException($"CMS encryption failed (exit {process.ExitCode}).");
             File.Move(temporary, target, overwrite: false);
         }
         finally
