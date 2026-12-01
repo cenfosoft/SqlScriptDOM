@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:scriptdom:adversarial-review:preparation-failure:1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "status", "stage", "message"],
+  "properties": {
+    "schemaVersion": { "const": "1.0" },
+    "status": { "const": "failed" },
+    "stage": { "enum": ["preparation", "review"] },
+    "message": {
+      "enum": [
+        "Trusted preparation failed. Consult sanitized job diagnostics; no inference or authorization consumption was performed.",
+        "Trusted review failed. Consult sanitized job diagnostics and the spend ledger; any reserved spend remains held."
+      ]
+    }
+  }
+}
