@@ -72,7 +72,8 @@ public sealed class ReviewHostStorage
 
 public sealed class TrustedReviewHost(
     TrustedAdmission admissionService, GitHubReviewEvidence evidenceService,
-    SqliteReviewSpendLedger ledger, IReviewProvider provider, ReviewHostStorage storage)
+    SqliteReviewSpendLedger ledger, IReviewProvider provider, ReviewHostStorage storage,
+    CaptureRejectedReply? captureRejectedReply = null)
 {
     public async Task<AuditReport> RunAsync(
         ReviewConfiguration configuration, AdmissionRequest request, long reportingRunId, int reportingAttempt,
@@ -118,7 +119,7 @@ public sealed class TrustedReviewHost(
                     throw new ContractException("Authorization changed during execution.");
                 return state;
             }
-            CycleResult result = await new ReviewCycle(provider, ledger).RunAsync(configuration, run, authorization, context,
+            CycleResult result = await new ReviewCycle(provider, ledger, captureRejectedReply: captureRejectedReply).RunAsync(configuration, run, authorization, context,
                 evidence.Checks, history, FreshState, Contracts.MaximumDocumentBytes, secrets, cancellationToken);
             report = result.Report;
         }

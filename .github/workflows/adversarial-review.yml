@@ -87,6 +87,24 @@ jobs:
             echo "::error::Could not read the spend ledger branch (git exit $status); no review was run."
             exit 1
           fi
+      - name: Prepare optional encrypted reply capture
+        id: recipient
+        continue-on-error: true
+        shell: bash
+        env:
+          RECIPIENT_CERT: ${{ vars.COPILOT_SMOKE_RECIPIENT_CERT }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RECIPIENT_CERT" ]]; then echo "Encrypted reply capture disabled."; exit 0; fi
+          umask 077
+          dir=$(mktemp -d "$RUNNER_TEMP/rejected-reply.XXXXXXXX")
+          printf '%s\n' "$RECIPIENT_CERT" > "$dir/recipient.pem"
+          if ! /usr/bin/openssl x509 -in "$dir/recipient.pem" -noout -checkend 0 >/dev/null 2>&1 ||
+             ! /usr/bin/openssl cms -encrypt -binary -aes-256-gcm -outform DER -in /dev/null -out /dev/null "$dir/recipient.pem" 2>/dev/null; then
+            echo "::warning::Unusable or expired diagnostic recipient; review will run without encrypted capture."
+            exit 0
+          fi
+          echo "directory=$dir" >> "$GITHUB_OUTPUT"
       - name: Run adversarial review and risk assessment
         id: review
         shell: bash
@@ -94,6 +112,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           JEV_API_KEY: ${{ secrets.JEV_API_KEY }}
+          REJECTED_REPLY_DIRECTORY: ${{ steps.recipient.outputs.directory }}
         run: |
           set -o pipefail
           dotnet run --no-build --project adversarial-review/src/AdversarialReview.Cli -- run-review \
@@ -149,3 +168,11 @@ jobs:
           name: adversarial-review-${{ github.repository_id }}-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-run${{ github.run_id }}-attempt${{ github.run_attempt }}
           path: ${{ runner.temp }}/adversarial-review/
           if-no-files-found: warn
+      - name: Upload encrypted malformed response (only if produced)
+        if: ${{ always() && steps.recipient.outputs.directory != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: malformed-response-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.recipient.outputs.directory }}/malformed-response.cms
+          if-no-files-found: ignore
+          retention-days: 1

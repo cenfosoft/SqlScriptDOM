@@ -250,8 +250,10 @@ internal static class ReviewCommand
             var provider = new CopilotReviewProvider(runtime, catalog,
                 new CopilotBillingConversion(billing.NanoUnitsPerCredit, billing.UsdPerCredit), prompt);
             var evidenceService = new GitHubReviewEvidence(api, artifactHttp);
+            string? privateDirectory = Environment.GetEnvironmentVariable("REJECTED_REPLY_DIRECTORY");
             var host = new TrustedReviewHost(new TrustedAdmission(api), evidenceService,
-                new SqliteReviewSpendLedger(Path.GetFullPath(ledgerPath)), provider, new ReviewHostStorage(hostDirectory));
+                new SqliteReviewSpendLedger(Path.GetFullPath(ledgerPath)), provider, new ReviewHostStorage(hostDirectory),
+                string.IsNullOrEmpty(privateDirectory) ? null : new EncryptedReplyCapture(privateDirectory, "/usr/bin/openssl").SaveAsync);
             var context = new GitHubReviewContext(api);
             IngestedEvidence? evidence = null;
             AuditReport report = await host.RunAsync(config, request, runId, runAttempt, environmentApproved,

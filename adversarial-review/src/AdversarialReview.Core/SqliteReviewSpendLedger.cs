@@ -7,7 +7,7 @@ namespace AdversarialReview;
 
 /// <summary>
 /// Reserves microUSD in one host-supplied, trusted persistent SQLite store shared by all workers.
-/// A runner-local database is not a durable, global spend authority. Reservations are never released.
+/// A runner-local database is not a durable, global spend authority. Known unused funds are released at closure.
 /// Database I/O, locking, and corruption errors propagate; an unavailable store must stop execution.
 /// </summary>
 public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
@@ -68,8 +68,8 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
         }
         await ExecuteAsync(connection, transaction, """
             INSERT INTO claims(repository, authorization_id, pull_request, head_sha, authorized_actor, authorization_label,
-                maximum_micro_usd, monthly_limit_micro_usd, maximum_rounds, month, expires_utc_ticks)
-            VALUES($repo, $auth, $pr, $sha, $actor, $label, $maximum, $limit, $rounds, $month, $expires);
+                maximum_micro_usd, monthly_limit_micro_usd, maximum_rounds, month, expires_utc_ticks, settlement_eligible)
+            VALUES($repo, $auth, $pr, $sha, $actor, $label, $maximum, $limit, $rounds, $month, $expires, 1);
             UPDATE monthly_budgets SET reserved_micro_usd = reserved_micro_usd + $maximum
             WHERE repository = $repo AND month = $month;
             """, cancellationToken, ("$repo", repository), ("$auth", claim.AuthorizationId),
@@ -96,6 +96,15 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
             throw new ContractException("The cycle reservation lease has expired at the UTC month boundary.");
         await VerifyRemainingAsync(connection, transaction, repository, claim.AuthorizationId,
             maximum, claim.MaximumRounds, cancellationToken);
+        object? active = await ScalarAsync(connection, transaction, """
+            SELECT 1 FROM claims WHERE repository = $repo AND authorization_id = $auth
+                AND final_status IS NULL AND request_pending = 0;
+            """, cancellationToken, ("$repo", repository), ("$auth", claim.AuthorizationId));
+        if (active is null)
+            throw new ContractException("The cycle is closed or already has a pending provider request.");
+        await ExecuteAsync(connection, transaction, """
+            UPDATE claims SET request_pending = 1 WHERE repository = $repo AND authorization_id = $auth;
+            """, cancellationToken, ("$repo", repository), ("$auth", claim.AuthorizationId));
         await transaction.CommitAsync(cancellationToken);
         return new DateTimeOffset(expires, TimeSpan.Zero);
     }
@@ -122,6 +131,12 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
             await transaction.CommitAsync(cancellationToken);
             return;
         }
+        object? closed = await ScalarAsync(connection, transaction, """
+            SELECT 1 FROM claims WHERE repository = $repo AND authorization_id = $auth
+                AND final_status IS NOT NULL AND request_pending = 0;
+            """, cancellationToken, ("$repo", repository), ("$auth", claim.AuthorizationId));
+        if (closed is not null)
+            throw new ContractException("The cycle is closed; no new round may be recorded.");
         (int count, long spent) = await VerifyRemainingAsync(connection, transaction, repository,
             claim.AuthorizationId, maximum, claim.MaximumRounds, cancellationToken);
         if (round.Number != count + 1)
@@ -156,6 +171,10 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
                 """, cancellationToken, ("$topup", reservationTopUp), ("$repo", repository),
                 ("$auth", claim.AuthorizationId));
         }
+        await ExecuteAsync(connection, transaction, """
+            UPDATE claims SET request_pending = 0 WHERE repository = $repo AND authorization_id = $auth;
+            """, cancellationToken, ("$repo", repository), ("$auth", claim.AuthorizationId));
+        await ReleaseSurplusAsync(connection, transaction, repository, claim.AuthorizationId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -183,7 +202,33 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
             UPDATE claims SET final_status = $status
             WHERE repository = $repo AND authorization_id = $auth AND final_status IS NULL;
             """, cancellationToken, ("$status", status), ("$repo", repository), ("$auth", claim.AuthorizationId));
+        await ReleaseSurplusAsync(connection, transaction, repository, claim.AuthorizationId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static async Task ReleaseSurplusAsync(SqliteConnection connection, SqliteTransaction transaction,
+        string repository, string authorizationId, CancellationToken cancellationToken)
+    {
+        object? surplus = await ScalarAsync(connection, transaction, """
+            SELECT maximum_micro_usd - coalesce((
+                SELECT sum(cost_micro_usd) FROM rounds
+                WHERE repository = $repo AND authorization_id = $auth), 0)
+            FROM claims
+            WHERE repository = $repo AND authorization_id = $auth
+                AND settlement_eligible = 1 AND released_micro_usd = 0
+                AND final_status IS NOT NULL AND request_pending = 0
+                AND NOT EXISTS (
+                    SELECT 1 FROM rounds WHERE repository = $repo AND authorization_id = $auth
+                        AND (cost_micro_usd IS NULL OR outcome = 'budget-exceeded'));
+            """, cancellationToken, ("$repo", repository), ("$auth", authorizationId));
+        if (surplus is not long amount || amount <= 0) return;
+        await ExecuteAsync(connection, transaction, """
+            UPDATE monthly_budgets SET reserved_micro_usd = reserved_micro_usd - $amount
+            WHERE repository = $repo AND month = (
+                SELECT month FROM claims WHERE repository = $repo AND authorization_id = $auth);
+            UPDATE claims SET released_micro_usd = $amount
+            WHERE repository = $repo AND authorization_id = $auth;
+            """, cancellationToken, ("$repo", repository), ("$auth", authorizationId), ("$amount", amount));
     }
 
     private static async Task OpenAsync(SqliteConnection connection, CancellationToken cancellationToken)
@@ -198,7 +243,7 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
         CancellationToken cancellationToken)
     {
         long version = (long)(await ScalarAsync(connection, transaction, "PRAGMA user_version;", cancellationToken))!;
-        if (version == 4) return;
+        if (version == 5) return;
         if (version == 1)
         {
             await ExecuteAsync(connection, transaction, """
@@ -248,6 +293,11 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
                 DROP TABLE rounds_v3;
                 PRAGMA user_version = 4;
                 """, cancellationToken);
+            version = 4;
+        }
+        if (version == 4)
+        {
+            await AddSettlementColumnsAsync(connection, transaction, cancellationToken);
             return;
         }
         if (version != 0 || (long)(await ScalarAsync(connection, transaction,
@@ -287,7 +337,17 @@ public sealed class SqliteReviewSpendLedger : IReviewSpendLedger
             ) STRICT;
             PRAGMA user_version = 4;
             """, cancellationToken);
+        await AddSettlementColumnsAsync(connection, transaction, cancellationToken);
     }
+
+    private static Task AddSettlementColumnsAsync(SqliteConnection connection, SqliteTransaction transaction,
+        CancellationToken cancellationToken) =>
+        ExecuteAsync(connection, transaction, """
+            ALTER TABLE claims ADD COLUMN settlement_eligible INTEGER NOT NULL DEFAULT 0 CHECK(settlement_eligible IN (0, 1));
+            ALTER TABLE claims ADD COLUMN request_pending INTEGER NOT NULL DEFAULT 0 CHECK(request_pending IN (0, 1));
+            ALTER TABLE claims ADD COLUMN released_micro_usd INTEGER NOT NULL DEFAULT 0 CHECK(released_micro_usd >= 0);
+            PRAGMA user_version = 5;
+            """, cancellationToken);
 
     public async Task<ReviewRound[]> ReadHistoryAsync(string repository, int pullRequest, string headSha,
         CancellationToken cancellationToken, string? authorizationId = null)

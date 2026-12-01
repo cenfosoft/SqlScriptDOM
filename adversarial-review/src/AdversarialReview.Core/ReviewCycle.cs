@@ -54,19 +54,22 @@ public interface IReviewSpendLedger
     // Implementations must durably reserve the whole cycle atomically across all PRs.
     Task ClaimAsync(CycleClaim claim, CancellationToken cancellationToken);
 
-    // Revalidate the reservation before each request and return its absolute expiry.
+    // Revalidate and durably mark the next request pending; return the reservation expiry.
     Task<DateTimeOffset> EnsureActiveAsync(CycleClaim claim, CancellationToken cancellationToken);
 
     // Unknown usage and reported budget overruns retain the full reservation for reconciliation.
     Task RecordAsync(CycleClaim claim, ReviewRound round, CancellationToken cancellationToken);
 
-    // Final status is persisted with the authorization and SHA for auditability.
+    // Close the cycle and release known surplus once; pending/unknown billing retains its reservation.
     Task RecordFinalStatusAsync(CycleClaim claim, string status, CancellationToken cancellationToken);
 }
 
 public sealed record CycleResult(AuditReport Report, string[] Diagnostics);
 
-public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger ledger, TimeProvider? timeProvider = null)
+public delegate Task CaptureRejectedReply(ReviewRun run, ReviewRound round, string reason, string response);
+
+public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger ledger, TimeProvider? timeProvider = null,
+    CaptureRejectedReply? captureRejectedReply = null)
 {
     public async Task<CycleResult> RunAsync(
         ReviewConfiguration configuration, ReviewRun run, AuthorizationContext authorization,
@@ -122,13 +125,6 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                     diagnostics.Add("PR state changed; no further model calls were made.");
                     break;
                 }
-                DateTimeOffset expires = await ledger.EnsureActiveAsync(claim, cancellationToken);
-                TimeSpan leaseRemaining = expires - (timeProvider ?? TimeProvider.System).GetUtcNow();
-                if (leaseRemaining <= TimeSpan.Zero)
-                {
-                    diagnostics.Add("Spend reservation expired; no further provider calls were made.");
-                    break;
-                }
                 ModelSelection selection = ModelRotation.Select(configuration, run.HeadSha, run.HeadSha,
                     Renumber([.. priorHistory, .. completed]), provider.IsAvailable);
                 decimal remaining = claim.MaximumCostUsd - spent;
@@ -151,8 +147,16 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                     roundOutputTokens, requestId, remaining);
                 ReviewRound result;
                 Finding[] accepted = [];
+                (string Reason, string Response)? rejected = null;
                 using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 TimeSpan configuredTimeout = TimeSpan.FromSeconds(configuration.Limits.TimeoutSeconds!.Value);
+                DateTimeOffset expires = await ledger.EnsureActiveAsync(claim, cancellationToken);
+                TimeSpan leaseRemaining = expires - (timeProvider ?? TimeProvider.System).GetUtcNow();
+                if (leaseRemaining <= TimeSpan.Zero)
+                {
+                    diagnostics.Add("Spend reservation expired; no further provider calls were made.");
+                    break;
+                }
                 timeout.CancelAfter(leaseRemaining < configuredTimeout ? leaseRemaining : configuredTimeout);
                 try
                 {
@@ -179,18 +183,20 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                                 && Contracts.Write(previous, "finding") != Contracts.Write(f, "finding")))
                                 throw new ContractException("Conflicting findings reuse an identifier.");
                         }
-                        catch (ContractException)
+                        catch (ContractException error)
                         {
                             result = result with { Outcome = "malformed" };
                             accepted = [];
                             diagnostics.Add("Model output was rejected; response content is not logged.");
+                            if (captureRejectedReply is not null)
+                                rejected = (error.Message, response.FindingsJson);
                         }
                     }
                 }
                 catch (Exception error) when (error is HttpRequestException or OperationCanceledException or ContractException)
                 {
                     result = new(index + 1, selection.Entry.Provider, selection.Entry.Model, selection.Reason,
-                        "1.0", null, null, 0, null, cancellationToken.IsCancellationRequested ? "cancelled" : "failed");
+                        ReviewerPrompt.Version, null, null, 0, null, cancellationToken.IsCancellationRequested ? "cancelled" : "failed");
                     if (error is ProviderFailureException providerFailure && Enum.IsDefined(providerFailure.Failure))
                     {
                         string status = providerFailure.ProviderStatusCode is int code ? $"; HTTP {code}" : "";
@@ -206,6 +212,26 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
                 using CancellationTokenSource settlement = new(TimeSpan.FromSeconds(30));
                 await ledger.RecordAsync(claim, result, settlement.Token);
                 completed.Add(result);
+                if (rejected is { } invalid && captureRejectedReply is not null)
+                {
+                    if (System.Text.Encoding.UTF8.GetByteCount(invalid.Response) > Contracts.MaximumDocumentBytes)
+                        diagnostics.Add("Rejected reply exceeds the diagnostic size limit; no copy retained.");
+                    else
+                    {
+                        try
+                        {
+                            await captureRejectedReply(run, result, ReportRenderer.Redact(invalid.Reason, secrets),
+                                ReportRenderer.Redact(invalid.Response, secrets));
+                            diagnostics.Add("Encrypted malformed-response diagnostic created for this attempt.");
+                        }
+                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                            OperationCanceledException or System.ComponentModel.Win32Exception or InvalidOperationException
+                            or System.Text.RegularExpressions.RegexMatchTimeoutException)
+                        {
+                            diagnostics.Add("Could not save encrypted malformed-response diagnostic; no plaintext fallback.");
+                        }
+                    }
+                }
                 if (result.EstimatedCostUsd is decimal cost) spent += cost;
                 foreach (Finding finding in accepted)
                 {
@@ -256,6 +282,6 @@ public sealed class ReviewCycle(IReviewProvider provider, IReviewSpendLedger led
     }
 
     private static ReviewRound Round(int index, ModelSelection selection, ModelResponse response, string outcome) =>
-        new(index + 1, selection.Entry.Provider, selection.Entry.Model, selection.Reason, "1.0",
+        new(index + 1, selection.Entry.Provider, selection.Entry.Model, selection.Reason, ReviewerPrompt.Version,
             response.InputTokens, response.OutputTokens, response.LatencyMilliseconds, response.CostUsd, outcome);
 }

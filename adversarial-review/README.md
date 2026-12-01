@@ -100,7 +100,15 @@ ceiling, the adapter returns that usage for accounting; the cycle records a
 `budget-exceeded` outcome, rejects the response findings, stops further inference, and
 retains the financial reservation. Malformed findings retain known usage so the
 engine can record a malformed outcome. Cancellation is forwarded and the runtime
-attempts a bounded abort; reservations must remain held.
+attempts a bounded abort; reservations remain held while billing is unknown or a
+provider request is pending.
+The [reviewer prompt](../.github/prompts/adversarial-review.prompt.md) asks every
+model to emit one raw JSON array per round (`[]` only for no findings). This is
+guidance, not a provider guarantee. The host also accepts one complete Markdown
+code fence, optionally labeled `json`, containing the array; extra prose or
+multiple blocks remain invalid. All schema, credential, SHA, and evidence checks
+still apply to the unwrapped JSON. The audit records the prompt version separately
+from the finding schema version.
 Session disposal and deletion are attempted after each call. Cleanup failures are
 explicit errors, not successful reviews; the trusted host must inspect/protect any
 remaining private state and enforce its approved retention policy.
@@ -324,7 +332,7 @@ matrices and build/test commands while publishing raw build logs and TRX results
 including failures where output is available. Drafts are skipped; ready-for-review
 events start validation. [Foundation validation](../.github/workflows/adversarial-review-validation.yml)
 runs the offline tool tests on Windows and Ubuntu, without model credentials or PR
-write permission. The unfiltered suite must run at least 238 tests, all passing
+write permission. The unfiltered suite must run at least 241 tests, all passing
 with no skips; maintainers should increase this minimum as the suite grows. The
 count alone does not establish that the intended tests ran. Artifacts currently use the repository's existing
 retention setting; the team must approve a retention policy before live review.
@@ -423,10 +431,10 @@ and how the assessment connects to the review flow.
 - [`config/review.json`](config/review.json) enables paid review with the approved
   limits: 3 rounds, 60,000 input and 24,576 output tokens per authorization
   (at most 8,192 output tokens per round), a 120 s timeout, 1 retry,
-  USD 5 per authorization shared across rounds, and USD 20 per month.
+  USD 5 per authorization shared across rounds, and USD 40 per month.
 - `copilotBilling` converts SDK usage to dollars. GitHub bills Copilot in AI credits
   at USD 0.01 each; the SDK reports nano-units of a credit, so 1,000,000,000 nano-units
-  equal one credit. The monthly budget therefore equals 2,000 credits.
+  equal one credit. The monthly budget therefore equals 4,000 credits.
 - The label `adversarial-review:run`, applied by `allancascante` after CI completes,
   starts the trusted [`adversarial-review`](../.github/workflows/adversarial-review.yml)
   workflow on a non-draft PR that targets the default branch.
@@ -527,6 +535,9 @@ even when a larger retry allowance is configured: an allowance is a ceiling, not
 requirement to retry. Known usage is recorded; unknown usage stays unknown and
 retains the full reservation. Settlement is attempted with a separate bounded token
 after request cancellation. Storage errors propagate instead of losing accounting.
+For a `malformed` round, the protected workflow can also save a one-day
+[encrypted rejection diagnostic](../docs/jev-risk-assessment.md#recovering-a-malformed-copilot-reply).
+The offline round-trip test needs OpenSSL 3 or newer (not macOS LibreSSL).
 
 Prior model history is explicit input tied to the evaluated SHA. The trusted host
 must authenticate its origin and persist each outcome before acknowledging a run.
@@ -554,7 +565,7 @@ Binary/missing patches, unavailable blobs, invalid UTF-8, and oversized contexts
 rather than silently reviewing a subset. It does not execute or check out PR content.
 The trusted host must select the instruction policy; all API source text is untrusted.
 
-The ledger schema is now version 2 and includes provider/model/prompt-version metadata
+The ledger schema is now version 5 and includes provider/model/prompt-version metadata
 for SHA-bound rotation across authorizations. Arbitrary selection explanations are not
 persisted; recovered history uses a fixed explanation. Version-1 migration preserves all
 claims, usage, and reservations. Legacy rounds lack model metadata, so history reads
@@ -586,9 +597,22 @@ Accounting uses integer microUSD, not floating-point currency. Sub-microUSD valu
 overflow, invalid claims, missing claims, altered claims, out-of-order rounds,
 conflicting duplicate records, and overspending are rejected. Identical settlement
 retries are idempotent. Unknown usage is persisted as unknown and blocks further
-calls. Full reservations are **never automatically released**, even for unused
-rounds or failures; this is intentionally conservative until an explicit reconciliation
-policy is approved.
+calls. For new authorizations, closing the cycle atomically releases the unused
+maximum, retaining the sum of recorded costs in the original UTC month. This also
+applies to malformed findings with known billing and cycles closed before any request.
+The released microUSD amount is retained on the claim for audit and idempotency.
+Closed cycles cannot admit new requests or new rounds, except settlement of an
+already pending request; identical round and final-status retries remain safe.
+
+Before calling a provider, `EnsureActiveAsync` durably marks one request pending;
+recording its outcome clears that marker. Closure while a request is pending,
+unknown costs, and reported budget overruns retain the reservation. A late known
+settlement may release surplus after closure, but never funds a different month.
+Crashes with unrecorded billing therefore cannot make funds available again.
+Schema migration preserves all historical reservations: older claims lack request
+tracking and require explicit reconciliation rather than automatic release. The
+monthly total includes both retained costs and outstanding reservations; it is not
+a provider invoice.
 
 The database stores claim identity, accounting, usage and outcome metadata, not
 prompts or provider response bodies. Storage/corruption/lock errors remain visible
